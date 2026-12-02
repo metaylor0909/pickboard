@@ -1,0 +1,151 @@
+"""Shared helpers for the Pick Board pipeline."""
+import io, json, os, re, time, urllib.request
+import numpy as np
+import pandas as pd
+
+CACHE = os.environ.get("PB_CACHE", os.path.join(os.path.dirname(__file__), "..", ".cache"))
+NQ = 101  # points kept for each outcome curve
+
+
+def fetch(url, name, max_age_h=6, binary=True):
+    """Download a file, reusing a local copy when it is fresh. Returns the path."""
+    os.makedirs(CACHE, exist_ok=True)
+    path = os.path.join(CACHE, name)
+    if os.path.exists(path) and (time.time() - os.path.getmtime(path)) < max_age_h * 3600:
+        return path
+    req = urllib.request.Request(url, headers={"User-Agent": "pickboard/1.0"})
+    with urllib.request.urlopen(req, timeout=120) as r:
+        data = r.read()
+    with open(path, "wb") as f:
+        f.write(data)
+    return path
+
+
+def norm_name(s):
+    s = re.sub(r"[^a-z ]", "", str(s).lower().replace("-", " "))
+    s = re.sub(r"\b(jr|sr|ii|iii|iv|v)\b", "", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def ew_prior(series_by_player, halflife):
+    """Exponentially weighted mean of each player's EARLIER games (no peeking)."""
+    return series_by_player.transform(lambda s: s.shift().ewm(halflife=halflife, min_periods=1).mean())
+
+
+def ew_sum_prior(series_by_player, halflife):
+    return series_by_player.transform(lambda s: s.shift().ewm(halflife=halflife, min_periods=1).sum())
+
+
+def ratio_curves(proj, actual, n_buckets=3):
+    """Outcome curves: how actual results spread around a projection, by projection size."""
+    proj = np.asarray(proj, float); actual = np.asarray(actual, float)
+    ok = np.isfinite(proj) & np.isfinite(actual) & (proj > 0)
+    proj, actual = proj[ok], actual[ok]
+    edges = np.quantile(proj, np.linspace(0, 1, n_buckets + 1))[1:-1]
+    b = np.searchsorted(edges, proj)
+    qs = np.linspace(0, 1, NQ)
+    curves = [np.round(np.quantile(actual[b == i] / proj[b == i], qs), 4).tolist() for i in range(n_buckets)]
+    return {"edges": [round(float(e), 2) for e in edges], "curves": curves}
+
+
+def count_curve(proj, actual):
+    """For small whole-number stats (catches, threes, assists): spread around the projection as a
+    negative binomial, with one dispersion number k fitted from past results (variance = m + m*m/k)."""
+    proj = np.asarray(proj, float); actual = np.asarray(actual, float)
+    ok = np.isfinite(proj) & np.isfinite(actual) & (proj > 0)
+    proj, actual = proj[ok], actual[ok]
+    extra = float(((actual - proj) ** 2 - proj).sum())
+    k = float((proj ** 2).sum()) / extra if extra > 0 else 200.0
+    return {"nb_k": round(min(max(k, 0.5), 200.0), 3)}
+
+
+def nb_p_over(mean, k, line):
+    top = int(np.floor(line))
+    p = (k / (k + mean)) ** k
+    cdf = p
+    for n in range(top):
+        p = p * (n + k) / (n + 1) * mean / (k + mean)
+        cdf += p
+    return float(1 - cdf)
+
+
+def p_over(curves, proj, line, integer=True):
+    """Chance the outcome beats the line, from the outcome curve for this projection size."""
+    if not (proj > 0):
+        return float("nan")
+    if "nb_k" in curves:
+        return nb_p_over(proj, curves["nb_k"], line)
+    b = int(np.searchsorted(curves["edges"], proj))
+    vals = np.asarray(curves["curves"][b]) * proj
+    if integer:
+        vals = np.round(vals)
+    return float((vals > line).mean())
+
+
+def calibration(curves, proj, actual, mults=(0.6, 0.8, 1.0, 1.25, 1.6)):
+    """Check predicted chances against what happened, at lines set around each projection."""
+    rows = []
+    for m in mults:
+        line = np.floor(proj * m) + 0.5
+        pred = np.array([p_over(curves, p, l) for p, l in zip(proj, line)])
+        rows.append(pd.DataFrame({"pred": pred, "hit": (actual > line).astype(float)}))
+    d = pd.concat(rows)
+    d["bin"] = pd.cut(d.pred, [0, .2, .35, .45, .55, .65, .8, 1.0], include_lowest=True)
+    t = d.groupby("bin", observed=True).agg(n=("hit", "size"), predicted=("pred", "mean"), actual=("hit", "mean"))
+    return t
+
+
+def matchup_check(curves, neutral, proj, factor, actual):
+    """Does the matchup move real results? Share of games over the matchup-blind line, easiest vs hardest fifth."""
+    neutral, proj, factor, actual = (np.asarray(v, float) for v in (neutral, proj, factor, actual))
+    line = np.floor(neutral) + 0.5
+    hit = (actual > line).astype(float)
+    pred = np.array([p_over(curves, p, l) for p, l in zip(proj, line)])
+    soft, tough = factor >= np.quantile(factor, 0.8), factor <= np.quantile(factor, 0.2)
+    return dict(soft_hit=float(hit[soft].mean()), soft_pred=float(pred[soft].mean()), tough_hit=float(hit[tough].mean()),
+                tough_pred=float(pred[tough].mean()), all_hit=float(hit.mean()), n_each=int(soft.sum()))
+
+
+def ridge_ratings(home, away, hs, as_, weights, lam=8.0):
+    """Team offense and defense ratings from scores, adjusted for opponents. Returns dict."""
+    teams = sorted(set(home) | set(away)); ix = {t: i for i, t in enumerate(teams)}; n = len(teams)
+    rows, y, w = [], [], []
+    for h, a, s1, s2, wt in zip(home, away, hs, as_, weights):
+        r = np.zeros(2 * n + 2); r[ix[h]] = 1; r[n + ix[a]] = -1; r[2 * n] = 1; r[2 * n + 1] = 1; rows.append(r); y.append(s1); w.append(wt)
+        r = np.zeros(2 * n + 2); r[ix[a]] = 1; r[n + ix[h]] = -1; r[2 * n] = 1; rows.append(r); y.append(s2); w.append(wt)
+    X = np.array(rows); y = np.array(y, float); w = np.sqrt(np.array(w, float))
+    reg = np.sqrt(lam) * np.eye(2 * n + 2); reg[2 * n:, :] = 0
+    A = np.vstack([X * w[:, None], reg]); b = np.concatenate([y * w, np.zeros(2 * n + 2)])
+    beta = np.linalg.lstsq(A, b, rcond=None)[0]
+    return {"teams": teams, "off": dict(zip(teams, beta[:n])), "def": dict(zip(teams, beta[n:2 * n])), "mu": beta[2 * n], "hfa": beta[2 * n + 1]}
+
+
+def predict_game(r, home, away):
+    if home not in r["off"] or away not in r["off"]:
+        return None
+    hp = r["mu"] + r["hfa"] + r["off"][home] - r["def"][away]
+    ap = r["mu"] + r["off"][away] - r["def"][home]
+    return float(hp), float(ap)
+
+
+def write_json(path, obj):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        json.dump(obj, f, separators=(",", ":"), allow_nan=False)
+
+
+def clean(o):
+    """Make numpy/pandas values JSON-safe."""
+    if isinstance(o, dict):
+        return {str(k): clean(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [clean(v) for v in o]
+    if isinstance(o, (np.floating, float)):
+        return None if not np.isfinite(o) else round(float(o), 4)
+    if isinstance(o, (np.integer,)):
+        return int(o)
+    if isinstance(o, (np.bool_,)):
+        return bool(o)
+    if o is pd.NaT or (isinstance(o, float) and np.isnan(o)):
+        return None
+    return o

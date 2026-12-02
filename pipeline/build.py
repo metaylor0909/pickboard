@@ -1,0 +1,64 @@
+"""Builds every data file the site reads. Run by the scheduled workflow; safe to run by hand."""
+import json, os, sys, traceback
+import pandas as pd
+sys.path.insert(0, os.path.dirname(__file__))
+import nfl, nba, odds
+from common import write_json, clean
+
+OUT = os.environ.get("PB_OUT", os.path.join(os.path.dirname(__file__), "..", "data"))
+
+
+def read(name):
+    try:
+        with open(os.path.join(OUT, name)) as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def soon(games, now, hours=40):
+    return any(now - pd.Timedelta(hours=4) < pd.Timestamp(g["time"]) < now + pd.Timedelta(hours=hours) for g in games)
+
+
+def main():
+    now = pd.Timestamp.now(tz="UTC")
+    key = os.environ.get("ODDS_API_KEY", "").strip()
+    meta = dict(updated=now.strftime("%Y-%m-%dT%H:%M:%SZ"), sports={}, odds_source="the-odds-api" if key else "free files only")
+    nfl_season = now.year if now.month >= 8 else now.year - 1
+    nba_season = now.year + 1 if now.month >= 10 else now.year
+    docs = {}
+    for sport, fn, season in (("nfl", nfl.run, nfl_season), ("nba", nba.run, nba_season)):
+        try:
+            docs[sport] = fn(season)
+            write_json(os.path.join(OUT, f"{sport}.json"), docs[sport])
+            meta["sports"][sport] = dict(ok=True, games=len(docs[sport]["games"]))
+        except Exception as e:
+            traceback.print_exc()
+            meta["sports"][sport] = dict(ok=False, error=str(e)[:200])
+
+    budget = odds.Budget(read("odds_state.json"))
+    active = [s for s in ("nfl", "nba") if s in docs and soon(docs[s]["games"], now)]
+    plan = [(s, s in active) for s in ("nfl", "nba")] + [("mlb", 4 <= now.month <= 10), ("tennis", True)]
+    n_active = max(sum(1 for _, on in plan if on), 1)
+    for sport, on in plan:
+        prev = read(f"odds_{sport}.json")
+        doc = prev
+        try:
+            if key:
+                doc = odds.refresh(sport, key, prev, budget, now, on, n_active)
+            if sport == "nfl" and (not doc or doc.get("source") != "the-odds-api" or not doc.get("events")):
+                doc = odds.nflverse_events(nfl.games(), nfl_season, now)
+        except Exception as e:
+            traceback.print_exc()
+            meta["sports"].setdefault(sport, {})["odds_error"] = str(e)[:200]
+        if doc:
+            write_json(os.path.join(OUT, f"odds_{sport}.json"), clean(doc))
+            meta["sports"].setdefault(sport, {}).update(odds_source=doc.get("source"), odds_at=doc.get("fetched_at"), odds_events=len(doc.get("events", [])))
+    write_json(os.path.join(OUT, "odds_state.json"), dict(remaining=budget.remaining))
+    meta["credits_remaining"] = budget.remaining
+    write_json(os.path.join(OUT, "meta.json"), clean(meta))
+    print(json.dumps(meta, indent=1))
+
+
+if __name__ == "__main__":
+    main()

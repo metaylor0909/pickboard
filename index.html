@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Pick Board</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Public+Sans:wght@400;500;600;700&family=Saira+Condensed:wght@600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="wrap top-in">
+    <div class="brand">
+      <span class="mark" aria-hidden="true">PB</span>
+      <div>
+        <h1>Pick Board</h1>
+        <p>Matchup stats and fair prices for NFL, NBA, MLB and tennis</p>
+      </div>
+    </div>
+    <nav aria-label="Sections">
+      <a href="#board">Board</a>
+      <a href="#setup">Setup</a>
+      <a href="#method">How it works</a>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap">
+  <section id="board">
+    <div class="controls">
+      <div class="seg" id="sports" role="tablist" aria-label="Sport">
+        <button type="button" role="tab" data-sport="nfl">NFL</button>
+        <button type="button" role="tab" data-sport="nba">NBA</button>
+        <button type="button" role="tab" data-sport="mlb">MLB</button>
+        <button type="button" role="tab" data-sport="tennis">Tennis</button>
+      </div>
+      <div class="datestrip" id="dates" aria-label="Dates with games"></div>
+      <div class="find">
+        <div class="field">
+          <label for="date">Night</label>
+          <input type="date" id="date">
+        </div>
+        <form class="field grow" id="searchForm" role="search">
+          <label for="q">Matchup</label>
+          <div class="searchbox">
+            <input type="search" id="q" placeholder="Jaguars vs Texans" autocomplete="off">
+            <button type="submit" class="primary">Find</button>
+          </div>
+        </form>
+      </div>
+    </div>
+    <div id="notice"></div>
+    <div id="view"></div>
+  </section>
+
+  <section id="setup" class="panel">
+    <h2>Setup</h2>
+    <form id="setupForm">
+      <div class="formgrid">
+        <div class="field">
+          <label for="bankroll">Bankroll ($)</label>
+          <input type="number" id="bankroll" min="0" step="50" inputmode="numeric">
+          <p class="fine">Used only to size suggested stakes.</p>
+        </div>
+        <div class="field">
+          <label for="kelly">Stake sizing</label>
+          <select id="kelly">
+            <option value="0.125">Eighth Kelly (cautious)</option>
+            <option value="0.25">Quarter Kelly (default)</option>
+            <option value="0.5">Half Kelly (aggressive)</option>
+          </select>
+          <p class="fine">No single stake goes above 2% of bankroll.</p>
+        </div>
+      </div>
+      <div class="actions">
+        <button type="submit" class="primary">Save</button>
+        <button type="button" class="ghost" id="clear365">Clear my bet365 entries</button>
+        <span id="saved" class="fine" aria-live="polite"></span>
+      </div>
+    </form>
+    <div id="datastate" class="datastate"></div>
+  </section>
+
+  <section id="method" class="panel">
+    <h2>How it works</h2>
+    <div class="method">
+      <div>
+        <h3>Stat projections</h3>
+        <p>Each player starts from his own recent workload and long-run efficiency. That number is then moved by how much the opposing defense allows to his position, measured against what those opponents usually produce, so a defense is not punished for a hard schedule.</p>
+      </div>
+      <div>
+        <h3>Chance to clear a line</h3>
+        <p>A projection is an average, and a betting line sits near the middle outcome. The board turns each projection into a chance using how real results have spread around past projections of the same size.</p>
+      </div>
+      <div>
+        <h3>Typical line</h3>
+        <p>Until a real line is loaded or typed in, leans are measured against the number a matchup-blind projection would set. Books already price in part of the matchup, so the real edge is smaller than the lean shown.</p>
+      </div>
+      <div>
+        <h3>Market fair price</h3>
+        <p>For game lines the board strips each book's margin and blends the books, weighting sharper ones more. With one free line source the fair price is rougher, and best-value shopping needs several books.</p>
+      </div>
+      <div class="full">
+        <h3>How the stats have tested</h3>
+        <div id="backtest"></div>
+      </div>
+      <div class="full">
+        <h3>What it cannot do</h3>
+        <p>These are estimates, and no pick is a sure thing. The projections have been checked against results, not against sportsbook prop lines, so they show which outcomes are likelier, not that betting them makes money. Late scratches, role changes and weather are not in the stats until the next update. A standard &minus;110 bet has to win 52.4% of the time to break even.</p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap">
+    <p><strong>21+.</strong> For information and entertainment only. Never bet more than you can afford to lose.</p>
+    <p>Gambling problem? Indiana: 1-800-9-WITH-IT (1-800-994-8448). National: 1-800-GAMBLER.</p>
+  </div>
+</footer>
+<script src="assets/engine.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>
