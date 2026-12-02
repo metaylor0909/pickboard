@@ -135,7 +135,8 @@
           G.propPicks.forEach(function (p) { if (p.side === 0 && p.mkey === doc.stats[k].market && norm(p.player) === norm(pl.name)) mk = p; });
           var typical = midLine(cv, neutral);
           var ref = mk ? mk.point : typical;
-          G.rows.push({ id: G.id + '|' + pl.id + '|' + k, G: G, pl: pl, k: k, x: x, usual: neutral, label: doc.stats[k].label, shift: x.proj / neutral - 1, typical: typical,
+          var side = (G.s.sidelined || {})[pl.team] || null;
+          G.rows.push({ id: G.id + '|' + pl.id + '|' + k, G: G, pl: pl, k: k, x: x, usual: neutral, sidelined: side, label: doc.stats[k].label, shift: x.proj / neutral - 1, typical: typical,
             ref: ref, refKind: mk ? 'market' : 'typical', pOver: pOver(cv, x.proj, ref), pBefore: mk ? mk.p : pOver(cv, neutral, ref), market: mk, cv: cv });
         });
       });
@@ -167,12 +168,23 @@
   }
 
   /* ---------- matchup words ---------- */
-  function why(r) {
+  function whyMatchup(r) {
     var f = r.x.opp_factor, pct = Math.round(Math.abs(f - 1) * 100), n = cur().nTeams, rank = r.x.opp_rank;
     if (!rank || !r.x.opp_games) return 'No matchup read yet for ' + r.pl.opp + '.';
     var place = rank > n / 2 ? ordinal(n - rank + 1) + ' most generous' : ordinal(rank) + ' stingiest';
     if (pct < 1) return r.pl.opp + ' allows about the usual ' + r.label + ' to ' + POS[r.pl.pos] + '.';
     return r.pl.opp + ' allows ' + pct + '% ' + (f > 1 ? 'more' : 'fewer') + ' ' + r.label + ' to ' + POS[r.pl.pos] + ' than those opponents usually get (' + place + ' of ' + n + ').';
+  }
+  function whyAbsence(r) {
+    var lift = r.x.absent_lift || 0;
+    if (lift < 0.01 || !r.sidelined || !r.sidelined.players || !r.sidelined.players.length) return null;
+    var names = r.sidelined.players.slice(0, 2).join(' and ');
+    var more = r.sidelined.players.length - 2;
+    return 'With ' + names + (more > 0 ? ' and ' + more + ' more' : '') + ' out, his minutes and usage should rise, worth about ' + Math.round(lift * 100) + '% here.';
+  }
+  function why(r) {
+    var a = whyAbsence(r);
+    return a ? whyMatchup(r) + ' ' + a : whyMatchup(r);
   }
   function isOut(pl) { return /\bout\b|doubtful|missed/i.test(pl.status || ''); }
   function statusChip(pl) {
@@ -212,7 +224,7 @@
         h('span', { class: 'lean-why' }, why(r))),
       h('span', { class: 'lean-num' },
         h('span', { class: 'pct' }, fmtPct(p, 0)),
-        h('span', { class: 'row-sub' }, (r.refKind === 'market' ? 'market ' : 'was ') + fmtPct(side === 'over' ? r.pBefore : 1 - r.pBefore, 0) + (r.refKind === 'market' ? '' : ' before matchup'))));
+        h('span', { class: 'row-sub' }, (r.refKind === 'market' ? 'market ' : 'was ') + fmtPct(side === 'over' ? r.pBefore : 1 - r.pBefore, 0) + (r.refKind === 'market' ? '' : ' before adjustments'))));
   }
   function leanPanel(games, n) {
     var rows = leanRows(games, st.lean, n);
@@ -349,7 +361,8 @@
       })) : h('div', { class: 'statchips' }, h('button', { type: 'button', class: 'on' }, r.label)),
       h('div', { class: 'projline' },
         h('div', null, h('span', { class: 'k' }, 'Projection'), h('span', { class: 'v big num' }, fmtNum(r.x.proj)), h('span', { class: 's' }, 'usually ' + fmtNum(r.usual))),
-        h('div', null, h('span', { class: 'k' }, 'Matchup'), h('span', { class: 'v' }, h('span', { class: 'chip ' + (r.shift > 0.015 ? 'good' : r.shift < -0.015 ? 'bad' : 'flat') }, fmtEV(r.shift))), h('span', { class: 's' }, 'vs ' + pl.opp)),
+        h('div', null, h('span', { class: 'k' }, 'Adjustment'), h('span', { class: 'v' }, h('span', { class: 'chip ' + (r.shift > 0.015 ? 'good' : r.shift < -0.015 ? 'bad' : 'flat') }, fmtEV(r.shift))),
+          h('span', { class: 's' }, 'vs ' + pl.opp + ((r.x.absent_lift || 0) >= 0.01 ? ', short rotation' : ''))),
         h('div', null, h('span', { class: 'k' }, r.market ? 'Posted line' : 'Typical line'), h('span', { class: 'v num' }, String(r.ref)), h('span', { class: 's' }, 'season avg ' + fmtNum(r.x.avg)))),
       isOut(pl) ? h('p', { class: 'outwarn' }, pl.status === 'Missed last game'
         ? 'He sat out his team\u2019s last game. These numbers assume he plays tonight.'
@@ -524,6 +537,13 @@
             h('td', { class: 'num' }, v.matchup ? fmtPct(v.matchup.soft_hit, 0) : '—'), h('td', { class: 'num' }, v.matchup ? fmtPct(v.matchup.tough_hit, 0) : '—'), h('td', { class: 'num' }, c ? fmtPct(c.actual, 0) : '—'));
         })))));
     });
+    var nba = st.docs.nba && st.docs.nba.backtest && st.docs.nba.backtest.props;
+    if (nba && nba.points && nba.points.short_rotation) {
+      var sr = nba.points.short_rotation;
+      append(box, h('p', { class: 'fine' }, 'Short rotations: on nights when 12% or more of a team\u2019s usual minutes were missing (' + sr.n.toLocaleString() +
+        ' player games), scoring came in ' + fmtEV(sr.actual_vs_base - 1) + ' against each player\u2019s usual number, against ' + fmtEV(sr.full_vs_base - 1) +
+        ' at full strength. The projections now carry that lift, which moved their stated chances from about 46% to 48\u201357% on those nights, where real results landed at 50\u201358%.'));
+    }
     if (!box.firstChild) append(box, h('p', { class: 'empty-line' }, 'Test results load with the data.'));
     else append(box, h('p', { class: 'fine' }, 'Easy and hard are the easiest and hardest fifth of matchups: how often the player beat the line a matchup-blind projection would set. The last column is how often outcomes rated near 60% happened. NFL samples are small, so its numbers swing more.'));
   }

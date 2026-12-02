@@ -1,6 +1,7 @@
 """NBA: player projections from minutes, per-minute production and opponent-adjusted defense vs position."""
 import json
 import math
+import re
 import numpy as np
 import pandas as pd
 from common import fetch, norm_name, ew_prior, ew_sum_prior, ratio_curves, count_curve, matchup_check, calibration, ridge_ratings, predict_game, clean
@@ -98,6 +99,24 @@ def defense_factors(d):
     return out
 
 
+def add_absence(df):
+    """For each player-game: how much of the team's usual rotation was missing, as a share of 240 minutes.
+    Built only from earlier games, so it never peeks at the game being projected."""
+    share = pd.Series(0.0, index=df.index)
+    for (_, _), g in df.groupby(["season", "team"], sort=False):
+        g = g.sort_values("date")
+        dates = list(dict.fromkeys(g.date.tolist()))
+        for i, d in enumerate(dates):
+            if i < 3:
+                continue
+            window = g[(g.date < d) & (g.date >= dates[max(0, i - 4)])]
+            rot = window[window.min_proj >= MIN_FLOOR].groupby("player_id").min_proj.last()
+            today = g[g.date == d]
+            missing = float(rot[~rot.index.isin(set(today.player_id))].sum())
+            share.loc[today.index] = missing / 240.0
+    return share.clip(0, 0.5)
+
+
 def add_matchup(df, seasons, step_days=3):
     for name in STATS:
         df[f"{name}_def"] = 1.0
@@ -116,10 +135,17 @@ def add_matchup(df, seasons, step_days=3):
     return df
 
 
-def fit_scale(base, f, actual):
-    X = np.column_stack([base, base * (f - 1)])
-    a, w = np.linalg.lstsq(X, actual, rcond=None)[0]
-    return round(float(a), 3), round(float(min(max(w, 0.0), 1.5)), 3)
+def fit_scale(base, f, actual, absent=None):
+    """Least squares for actual = base * (a + w*(matchup - 1) + b*absent_share).
+    a corrects overall bias, w is the matchup weight, b is the lift when the rotation is short."""
+    cols = [base, base * (f - 1)]
+    if absent is not None:
+        cols.append(base * absent)
+    coef = np.linalg.lstsq(np.column_stack(cols), actual, rcond=None)[0]
+    a, w = coef[0], coef[1]
+    b = coef[2] if absent is not None else 0.0
+    return (round(float(a), 3), round(float(min(max(w, 0.0), 1.5)), 3),
+            round(float(min(max(b, 0.0), 2.0)), 3))
 
 
 def eligible(df, name):
@@ -131,13 +157,14 @@ def fit(df, train, test):
     for name, s in STATS.items():
         e = eligible(df, name)
         tr, te = e[e.season.isin(train)], e[e.season.isin(test)]
-        a, w = fit_scale(tr[f"{name}_base"].values, tr[f"{name}_def"].values, tr[s["col"]].values)
-        weights[name] = dict(a=a, w=w)
-        ptr = tr[f"{name}_base"] * (a + w * (tr[f"{name}_def"] - 1))
+        a, w, b = fit_scale(tr[f"{name}_base"].values, tr[f"{name}_def"].values, tr[s["col"]].values, tr["absent_share"].values)
+        weights[name] = dict(a=a, w=w, b=b)
+        ptr = tr[f"{name}_base"] * (a + w * (tr[f"{name}_def"] - 1) + b * tr["absent_share"])
         curves[name] = count_curve(ptr, tr[s["col"]]) if s.get("count") else ratio_curves(ptr, tr[s["col"]])
         if te.empty:
             continue
-        proj = te[f"{name}_base"] * (a + w * (te[f"{name}_def"] - 1))
+        proj = te[f"{name}_base"] * (a + w * (te[f"{name}_def"] - 1) + b * te["absent_share"])
+        proj_noabs = te[f"{name}_base"] * (a + w * (te[f"{name}_def"] - 1))
         savg = te.groupby(["player_id", "season"])[s["col"]].transform(lambda x: x.shift().expanding().mean())
         ok = savg.notna()
         rel = te[s["col"]] / te[f"{name}_base"]
@@ -145,7 +172,12 @@ def fit(df, train, test):
         med = te.groupby("player_id")[s["col"]].transform("median")
         cal = calibration(curves[name], proj.values, te[s["col"]].values)
         mc = matchup_check(curves[name], (te[f"{name}_base"] * a).values, proj.values, te[f"{name}_def"].values, te[s["col"]].values)
-        report[name] = dict(label=s["label"], n=int(len(te)), weight=w, scale=a,
+        short_team = te["absent_share"] >= 0.12
+        report[name] = dict(label=s["label"], n=int(len(te)), weight=w, scale=a, absence=b,
+                            mae_no_absence=float((te[s["col"]] - proj_noabs).abs().mean()),
+                            short_rotation=dict(n=int(short_team.sum()),
+                                                actual_vs_base=float((te[s["col"]][short_team] / te[f"{name}_base"][short_team]).mean()),
+                                                full_vs_base=float((te[s["col"]][~short_team] / te[f"{name}_base"][~short_team]).mean())),
                             mae_model=float((te[s["col"]] - proj).abs().mean()), mae_no_matchup=float((te[s["col"]] - te[f"{name}_base"]).abs().mean()),
                             mae_season_avg=float((te[s["col"]][ok] - savg[ok]).abs().mean()),
                             soft_vs_base=float(rel[soft].mean()), tough_vs_base=float(rel[tough].mean()),
@@ -205,9 +237,11 @@ def build_slate(df, sched, sched_prev, weights, season, horizon_days=4, now=None
     team_dates = cur.groupby("team").date.apply(lambda x: sorted(x.unique()))
     counts = cur.groupby("player_id").size()
     inj = injuries()
+    OUT_RE = re.compile(r"\bout\b|doubtful", re.I)
 
-    out = []
+    out, team_out = [], {}
     for row in up.itertuples():
+        team_out = {}
         home, away = row.home_display_name, row.away_display_name
         pg = predict_game(ratings, home, away)
         model = None
@@ -220,6 +254,10 @@ def build_slate(df, sched, sched_prev, weights, season, horizon_days=4, now=None
                 continue
             recent_cut = td[-3] if len(td) >= 3 else td[0]
             cand = last[(last.team == team) & (last.date >= recent_cut) & (last.min_now >= MIN_FLOOR)]
+            # minutes missing from the usual rotation, the same measure the model was fitted on
+            sidelined = [(p.athlete_display_name, float(p.min_now)) for p in cand.itertuples()
+                         if OUT_RE.search((inj.get(norm_name(p.athlete_display_name)) or {}).get("status", "") or "")]
+            absent_share = min(sum(m for _, m in sidelined) / 240.0, 0.5)
             for p in cand.itertuples():
                 if counts.get(p.player_id, 0) < 5:
                     continue
@@ -231,22 +269,30 @@ def build_slate(df, sched, sched_prev, weights, season, horizon_days=4, now=None
                         continue
                     f, n = fac.get((opp, p.pos, name), (1.0, 0))
                     hist = hist_df[s["col"]].tolist()
-                    stats[name] = dict(proj=base * (weights[name]["a"] + weights[name]["w"] * (f - 1)), base=base, opp_factor=f,
+                    W = weights[name]
+                    mine = OUT_RE.search((inj.get(norm_name(p.athlete_display_name)) or {}).get("status", "") or "")
+                    share = 0.0 if mine else absent_share      # a player who is out gets no lift from others being out
+                    stats[name] = dict(proj=base * (W["a"] + W["w"] * (f - 1) + W.get("b", 0.0) * share),
+                                       base=base, opp_factor=f, absent_share=share, absent_lift=W.get("b", 0.0) * share,
                                        opp_rank=ranks.get((opp, p.pos, name)), opp_games=n, last5=hist[-5:], avg=float(np.mean(hist)), median=float(np.median(hist)))
                 if stats:
                     hurt = inj.get(norm_name(p.athlete_display_name))
                     status = hurt["status"] if hurt else (None if p.date >= td[-1] else "Missed last game")
                     players.append(dict(id=str(p.player_id), name=p.athlete_display_name, pos=p.pos, team=team, opp=opp, minutes=float(p.min_now),
                                         status=status, status_detail=(hurt or {}).get("detail") or None, stats=stats))
+            team_out[team] = dict(share=absent_share, players=[n for n, _ in sorted(sidelined, key=lambda x: -x[1])])
         out.append(dict(id=str(row.game_id), time=row.tip.strftime("%Y-%m-%dT%H:%M:%SZ"), away=NAME_FIX.get(away, away), home=NAME_FIX.get(home, home),
-                        away_abbr=row.away_abbreviation, home_abbr=row.home_abbreviation, line=None, model=model, players=players))
+                        away_abbr=row.away_abbreviation, home_abbr=row.home_abbreviation, line=None, model=model, players=players,
+                        sidelined=team_out))
     defense = [dict(team=k[0], pos=k[1], stat=k[2], factor=v[0], games=v[1], rank=ranks.get(k)) for k, v in fac.items()]
     return out, defense, len(inj)
 
 
 def run(season):
     seasons = [season - 3, season - 2, season - 1, season]
-    df = add_matchup(add_baselines(load(seasons)), seasons)
+    df = add_baselines(load(seasons))
+    df["absent_share"] = add_absence(df)
+    df = add_matchup(df, seasons)
     weights, curves, report = fit(df, [season - 2], [season - 1])
     weights_live, curves_live, _ = fit(df, [season - 2, season - 1], [])
     sched, sched_prev, sched_pp = schedule(season), schedule(season - 1), schedule(season - 2)
@@ -262,8 +308,9 @@ if __name__ == "__main__":
     import json, sys
     out = run(int(sys.argv[1]) if len(sys.argv) > 1 else 2027)
     for k, v in out["backtest"]["props"].items():
-        print(f"{k:9s} n={v['n']:6d} a={v['scale']} w={v['weight']}  MAE model {v['mae_model']:.2f} | no matchup {v['mae_no_matchup']:.2f} | season avg {v['mae_season_avg']:.2f}"
-              f"  soft x{v['soft_vs_base']:.3f} tough x{v['tough_vs_base']:.3f}  over-own-median soft {v['soft_over_median']:.3f} tough {v['tough_over_median']:.3f}")
+        sr = v["short_rotation"]
+        print(f"{k:9s} n={v['n']:6d} a={v['scale']} w={v['weight']} b={v['absence']}  MAE model {v['mae_model']:.3f} | no absence {v['mae_no_absence']:.3f} | no matchup {v['mae_no_matchup']:.3f} | season avg {v['mae_season_avg']:.3f}")
+        print(f"          short rotation (n={sr['n']}): actual/base {sr['actual_vs_base']:.3f} vs full-strength {sr['full_vs_base']:.3f}")
         print("          calib:", " ".join(f"{c['predicted']:.2f}->{c['actual']:.2f}({c['n']})" for c in v["calibration"]))
     print("games:", json.dumps(out["backtest"]["games"]))
     print("slate:", len(out["games"]), "games;", sum(len(x["players"]) for x in out["games"]), "players; weights", out["weights"], "through", out["through_date"])
