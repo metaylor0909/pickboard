@@ -20,6 +20,10 @@ STATS = {
     "receptions": dict(vol="targets", val="receptions", pos=["WR", "TE", "RB"], floor=1.8, label="receptions", market="player_receptions", k=20, count=True),
 }
 HL_VOL, HL_EFF, DEF_N0 = 3.0, 10.0, 5.0
+# which pool of team volume a stat competes for, and who is in that pool
+POOL = {"pass_yds": "targets", "rush_yds": "carries", "rec_yds": "targets", "receptions": "targets"}
+POOL_POS = {"targets": ("WR", "TE", "RB"), "carries": ("RB",)}
+OUT_STATUS = ("Out", "Doubtful")
 SD_MARGIN, SD_TOTAL = 13.3, 13.6
 
 
@@ -91,11 +95,73 @@ def add_matchup(df, seasons):
     return df
 
 
-def fit_scale(base, f, actual):
-    """Least squares for actual = base * (a + w * (factor - 1)). a corrects overall bias, w is the matchup weight."""
-    X = np.column_stack([base, base * (f - 1)])
-    a, w = np.linalg.lstsq(X, actual, rcond=None)[0]
-    return round(float(a), 3), round(float(min(max(w, 0.0), 1.5)), 3)
+def fit_scale(base, f, actual, absent=None):
+    """Least squares for actual = base * (a + w*(matchup - 1) + b*absent_share).
+    b may be negative here: a quarterback loses when his receivers are out."""
+    cols = [base, base * (f - 1)]
+    if absent is not None:
+        cols.append(base * absent)
+    coef = np.linalg.lstsq(np.column_stack(cols), actual, rcond=None)[0]
+    b = coef[2] if absent is not None else 0.0
+    return (round(float(coef[0]), 3), round(float(min(max(coef[1], 0.0), 1.5)), 3),
+            round(float(min(max(b, -1.0), 2.0)), 3))
+
+
+def weekly_out(seasons):
+    """Players listed Out or Doubtful, by week: {(season, week, team): {gsis_id}}."""
+    out = {}
+    for season in seasons:
+        try:
+            d = pd.read_csv(fetch(f"{REL}/injuries/injuries_{season}.csv", f"nfl_inj_{season}.csv", 3), low_memory=False)
+        except Exception as e:
+            print(f"injuries {season} unavailable:", e)
+            continue
+        d = d[d.report_status.isin(OUT_STATUS)]
+        for r in d.itertuples():
+            out.setdefault((int(r.season), int(r.week), r.team), set()).add(r.gsis_id)
+    return out
+
+
+def pool_denoms(df):
+    """League-average team targets and carries per game, a steady denominator for absence shares."""
+    out = {}
+    for pool, poss in POOL_POS.items():
+        tg = df[df.position.isin(poss)].groupby(["t", "team"])[pool].sum()
+        out[pool] = max(float(tg.mean()), 1.0)
+    return out
+
+
+def add_absence(df, seasons):
+    """For each player-game: the share of his team's usual targets (or carries) that is listed Out.
+    Built from the injury report filed that week and from volume in earlier games only."""
+    inj = weekly_out(seasons)
+    # league-average team volume per game, used as a steady denominator
+    denom = pool_denoms(df)
+    # every player's last known volume before each game
+    hist = {}
+    for pool, poss in POOL_POS.items():
+        col = {"targets": "rec_yds_vol", "carries": "rush_yds_vol"}[pool]
+        sub = df[df.position.isin(poss)].dropna(subset=[col]).sort_values("t")
+        for pid, g in sub.groupby("player_id", sort=False):
+            hist[(pool, pid)] = (g["t"].to_numpy(), g[col].to_numpy())
+    shares = {}
+    for (season, week, team), ids in inj.items():
+        t = season * 100 + week
+        for pool in POOL_POS:
+            miss = 0.0
+            for pid in ids:
+                h = hist.get((pool, pid))
+                if not h:
+                    continue
+                k = np.searchsorted(h[0], t)
+                if k > 0:
+                    miss += float(h[1][k - 1])
+            shares[(season, week, team, pool)] = min(miss / denom[pool], 0.6)
+    for name, pool in POOL.items():
+        vals = [shares.get((sn, wk, tm, pool), 0.0) for sn, wk, tm in zip(df.season, df.week, df.team)]
+        in_pool = df.position.isin(POOL_POS[pool]) | (name == "pass_yds")
+        df[f"{name}_absent"] = np.where(in_pool, vals, 0.0)
+    return df
 
 
 def eligible(df, name):
@@ -109,11 +175,12 @@ def fit(df, train_seasons, test_seasons):
     for name, s in STATS.items():
         e = eligible(df, name)
         tr, te = e[e.season.isin(train_seasons)], e[e.season.isin(test_seasons)]
-        a, w = fit_scale(tr[f"{name}_base"].values, tr[f"{name}_def"].values, tr[s["val"]].values)
-        weights[name] = dict(a=a, w=w)
-        proj_tr = tr[f"{name}_base"] * (a + w * (tr[f"{name}_def"] - 1))
+        a, w, b = fit_scale(tr[f"{name}_base"].values, tr[f"{name}_def"].values, tr[s["val"]].values, tr[f"{name}_absent"].values)
+        weights[name] = dict(a=a, w=w, b=b)
+        proj_tr = tr[f"{name}_base"] * (a + w * (tr[f"{name}_def"] - 1) + b * tr[f"{name}_absent"])
         curves[name] = count_curve(proj_tr, tr[s["val"]]) if s.get("count") else ratio_curves(proj_tr, tr[s["val"]])
-        proj = te[f"{name}_base"] * (a + w * (te[f"{name}_def"] - 1))
+        proj = te[f"{name}_base"] * (a + w * (te[f"{name}_def"] - 1) + b * te[f"{name}_absent"])
+        proj_noabs = te[f"{name}_base"] * (a + w * (te[f"{name}_def"] - 1))
         season_avg = te.groupby(["player_id", "season"])[s["val"]].transform(lambda x: x.shift().expanding().mean())
         ok = season_avg.notna()
         rel = te[s["val"]] / te[f"{name}_base"]
@@ -121,7 +188,12 @@ def fit(df, train_seasons, test_seasons):
         med = te.groupby("player_id")[s["val"]].transform("median")
         cal = calibration(curves[name], proj.values, te[s["val"]].values)
         mc = matchup_check(curves[name], (te[f"{name}_base"] * a).values, proj.values, te[f"{name}_def"].values, te[s["val"]].values)
-        report[name] = dict(label=s["label"], n=int(len(te)), weight=w, scale=a,
+        thin = te[f"{name}_absent"] >= 0.12
+        report[name] = dict(label=s["label"], n=int(len(te)), weight=w, scale=a, absence=b,
+                            mae_no_absence=float((te[s["val"]] - proj_noabs).abs().mean()),
+                            short_rotation=dict(n=int(thin.sum()),
+                                                actual_vs_base=float((te[s["val"]][thin] / te[f"{name}_base"][thin]).mean()) if thin.sum() else None,
+                                                full_vs_base=float((te[s["val"]][~thin] / te[f"{name}_base"][~thin]).mean())),
                             mae_model=float((te[s["val"]] - proj).abs().mean()),
                             mae_no_matchup=float((te[s["val"]] - te[f"{name}_base"]).abs().mean()),
                             mae_season_avg=float((te[s["val"]][ok] - season_avg[ok]).abs().mean()),
@@ -200,17 +272,41 @@ def build_slate(df, g, weights, curves, season, horizon_days=9, now=None):
     team_last_t = cur.groupby("team").t.max()
     counts = cur.groupby("player_id").size()
 
-    inj = {}
+    inj, out_by_team = {}, {}
     try:
         ij = pd.read_csv(fetch(f"{REL}/injuries/injuries_{season}.csv", f"nfl_inj_{season}.csv", 3), low_memory=False)
-        wk = int(up.week.min()) if len(up) else None
-        ij = ij[(ij.week == wk) & ij.report_status.notna()]
+        weeks = set(int(w) for w in up.week.unique()) if len(up) else set()
+        ij = ij[ij.week.isin(weeks) & ij.report_status.notna()]
         inj = dict(zip(ij.gsis_id, ij.report_status))
+        for r in ij[ij.report_status.isin(OUT_STATUS)].itertuples():
+            out_by_team.setdefault((int(r.week), r.team), set()).add(r.gsis_id)
     except Exception as e:  # the report is a nice-to-have
         print("injuries unavailable:", e)
+    denom = pool_denoms(df)
+    vol_now = {pool: g2[pool].transform(lambda x: x.ewm(halflife=HL_VOL, min_periods=1).mean()) for pool in POOL_POS}
+    last = last.assign(**{f"{pool}_now": v for pool, v in vol_now.items()})
+    name_by_id = dict(zip(last.player_id, last.player_display_name))
+
+    def team_absence(week, team):
+        """How much of this team's usual targets and carries is listed out, and who."""
+        ids = out_by_team.get((int(week), team), set())
+        rows = last[last.player_id.isin(ids)]
+        shares, missing = {}, []
+        for pool, poss in POOL_POS.items():
+            sub = rows[rows.position.isin(poss)]
+            shares[pool] = min(float(sub[f"{pool}_now"].sum()) / denom[pool], 0.6)
+        pooled = set(sum(POOL_POS.values(), ()))
+        for r in rows.itertuples():
+            if r.position not in pooled:      # a quarterback's work goes to his backup, not to this pool
+                continue
+            vol = max(float(getattr(r, "targets_now", 0.0)), float(getattr(r, "carries_now", 0.0)))
+            if vol >= 1.5:
+                missing.append((name_by_id.get(r.player_id, ""), vol))
+        return shares, [n for n, _ in sorted(missing, key=lambda x: -x[1])]
 
     out = []
     for row in up.itertuples():
+        sidelined = {}
         pg = predict_game(ratings, row.home_team, row.away_team)
         model = None
         if pg:
@@ -222,6 +318,8 @@ def build_slate(df, g, weights, curves, season, horizon_days=9, now=None):
                 model["p_over"] = norm_cdf((tot - row.total_line) / SD_TOTAL)
         players = []
         for team, opp in ((row.away_team, row.home_team), (row.home_team, row.away_team)):
+            shares, missing = team_absence(row.week, team)
+            sidelined[team] = dict(share=shares.get("targets", 0.0), players=missing)
             cand = last[(last.team == team) & (last.t >= team_last_t.get(team, 0) - 2)]
             for p in cand.itertuples():
                 if counts.get(p.player_id, 0) < 3:
@@ -234,9 +332,14 @@ def build_slate(df, g, weights, curves, season, horizon_days=9, now=None):
                     if not (base >= s["floor"]):
                         continue
                     f, n = fac.get((opp, p.position, name), (1.0, 0))
-                    proj = base * (weights[name]["a"] + weights[name]["w"] * (f - 1))
+                    W = weights[name]
+                    mine = str(inj.get(p.player_id, "")) in OUT_STATUS
+                    in_pool = name == "pass_yds" or p.position in POOL_POS[POOL[name]]
+                    share = 0.0 if (mine or not in_pool) else shares.get(POOL[name], 0.0)
+                    proj = base * (W["a"] + W["w"] * (f - 1) + W.get("b", 0.0) * share)
                     hist = cur[cur.player_id == p.player_id].sort_values("t")[s["val"]].tolist()
-                    stats[name] = dict(proj=proj, base=base, opp_factor=f, opp_rank=ranks.get((opp, p.position, name)), opp_games=n,
+                    stats[name] = dict(proj=proj, base=base, opp_factor=f, absent_share=share, absent_lift=W.get("b", 0.0) * share,
+                                       opp_rank=ranks.get((opp, p.position, name)), opp_games=n,
                                        last5=hist[-5:], avg=float(np.mean(hist)), median=float(np.median(hist)))
                 if stats:
                     players.append(dict(id=p.player_id, name=p.player_display_name, pos=p.position, team=team, opp=opp,
@@ -247,22 +350,23 @@ def build_slate(df, g, weights, curves, season, horizon_days=9, now=None):
                         line=dict(spread_home=None if pd.isna(row.spread_line) else -float(row.spread_line), total=None if pd.isna(row.total_line) else float(row.total_line),
                                   ml_home=None if pd.isna(row.home_moneyline) else int(row.home_moneyline), ml_away=None if pd.isna(row.away_moneyline) else int(row.away_moneyline),
                                   source="nflverse schedule file"),
-                        model=model, players=players))
+                        model=model, players=players, sidelined=sidelined))
     defense = [dict(team=k[0], pos=k[1], stat=k[2], factor=v[0], games=v[1], rank=ranks.get(k)) for k, v in fac.items() if k[1] in STATS[k[2]]["pos"]]
-    return out, defense
+    return out, defense, bool(out_by_team)
 
 
 def run(season, verbose=True):
     seasons = [season - 3, season - 2, season - 1, season]
-    df = add_matchup(add_baselines(load(seasons)), seasons)
+    df = add_absence(add_baselines(load(seasons)), seasons)
+    df = add_matchup(df, seasons)
     g = games()
     weights, curves, report = fit(df, [season - 2], [season - 1])
     # refit weights and curves on both finished seasons for live use
     weights_live, curves_live, _ = fit(df, [season - 2, season - 1], [season])
     gm = game_model_backtest(g, [season - 2, season - 1])
-    slate, defense = build_slate(df, g, weights_live, curves_live, season)
+    slate, defense, has_inj = build_slate(df, g, weights_live, curves_live, season)
     meta = {k: dict(label=v["label"], market=v["market"], integer=True) for k, v in STATS.items()}
-    return clean(dict(sport="nfl", season=season, stats=meta, weights=weights_live, curves=curves_live, games=slate, defense=defense,
+    return clean(dict(sport="nfl", season=season, stats=meta, weights=weights_live, curves=curves_live, games=slate, defense=defense, injury_report=has_inj,
                       backtest=dict(props=report, test_season=season - 1, train_season=season - 2, games=gm),
                       through_week=int(df[df.season == season].week.max()) if (df.season == season).any() else None))
 
@@ -272,8 +376,9 @@ if __name__ == "__main__":
     out = run(int(sys.argv[1]) if len(sys.argv) > 1 else 2026)
     bt = out["backtest"]
     for k, v in bt["props"].items():
-        print(f"{k:11s} n={v['n']:5d} a={v['scale']} w={v['weight']}  MAE model {v['mae_model']:.2f} | no matchup {v['mae_no_matchup']:.2f} | season avg {v['mae_season_avg']:.2f}"
-              f"  soft D x{v['soft_vs_base']:.3f} tough D x{v['tough_vs_base']:.3f}  over-own-median soft {v['soft_over_median']:.3f} tough {v['tough_over_median']:.3f}")
+        sr = v['short_rotation']
+        print(f"{k:11s} n={v['n']:5d} a={v['scale']} w={v['weight']} b={v['absence']}  MAE model {v['mae_model']:.3f} | no absence {v['mae_no_absence']:.3f} | season avg {v['mae_season_avg']:.3f}")
+        print(f"            depleted (n={sr['n']}): actual/base {sr['actual_vs_base']} vs full {sr['full_vs_base']:.3f}")
         print("            calib:", " ".join(f"{c['predicted']:.2f}->{c['actual']:.2f}({c['n']})" for c in v["calibration"]))
     print("games:", json.dumps(bt["games"]))
     print("slate:", len(out["games"]), "games;", sum(len(x["players"]) for x in out["games"]), "players; live weights", out["weights"])

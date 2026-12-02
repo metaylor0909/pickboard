@@ -177,10 +177,11 @@
   }
   function whyAbsence(r) {
     var lift = r.x.absent_lift || 0;
-    if (lift < 0.01 || !r.sidelined || !r.sidelined.players || !r.sidelined.players.length) return null;
+    if (lift < 0.02 || !r.sidelined || !r.sidelined.players || !r.sidelined.players.length) return null;
     var who = r.sidelined.players, more = who.length - 2;
     var names = more > 0 ? who.slice(0, 2).join(', ') + ' and ' + more + ' more' : who.join(' and ');
-    return 'With ' + names + ' out, his minutes and usage should rise, worth about ' + Math.round(lift * 100) + '% here.';
+    var what = st.sport === 'nba' ? 'minutes and usage' : 'share of the work';
+    return 'With ' + names + ' out, his ' + what + ' should rise, worth about ' + Math.round(lift * 100) + '% here.';
   }
   function why(r) {
     var a = whyAbsence(r);
@@ -362,7 +363,7 @@
       h('div', { class: 'projline' },
         h('div', null, h('span', { class: 'k' }, 'Projection'), h('span', { class: 'v big num' }, fmtNum(r.x.proj)), h('span', { class: 's' }, 'usually ' + fmtNum(r.usual))),
         h('div', null, h('span', { class: 'k' }, 'Adjustment'), h('span', { class: 'v' }, h('span', { class: 'chip ' + (r.shift > 0.015 ? 'good' : r.shift < -0.015 ? 'bad' : 'flat') }, fmtEV(r.shift))),
-          h('span', { class: 's' }, 'vs ' + pl.opp + ((r.x.absent_lift || 0) >= 0.01 ? ', short rotation' : ''))),
+          h('span', { class: 's' }, 'vs ' + pl.opp + ((r.x.absent_lift || 0) >= 0.02 ? (st.sport === 'nba' ? ', short rotation' : ', players out') : ''))),
         h('div', null, h('span', { class: 'k' }, r.market ? 'Posted line' : 'Typical line'), h('span', { class: 'v num' }, String(r.ref)), h('span', { class: 's' }, 'season avg ' + fmtNum(r.x.avg)))),
       isOut(pl) ? h('p', { class: 'outwarn' }, pl.status === 'Missed last game'
         ? 'He sat out his team\u2019s last game. These numbers assume he plays tonight.'
@@ -540,7 +541,13 @@
     var nba = st.docs.nba && st.docs.nba.backtest && st.docs.nba.backtest.props;
     if (nba && nba.points && nba.points.short_rotation) {
       var sr = nba.points.short_rotation;
-      append(box, h('p', { class: 'fine' }, 'Short rotations: on nights when 12% or more of a team\u2019s usual minutes were missing (' + sr.n.toLocaleString() +
+      var nf = st.docs.nfl && st.docs.nfl.backtest && st.docs.nfl.backtest.props;
+      if (nf && nf.rush_yds && nf.rush_yds.short_rotation && nf.rush_yds.short_rotation.actual_vs_base) {
+        var f = nf.rush_yds.short_rotation;
+        append(box, h('p', { class: 'fine' }, 'Players out, NFL: in the ' + f.n + ' games where 12% or more of a backfield\u2019s usual carries were ruled out, rushing came in ' +
+          fmtEV(f.actual_vs_base - 1) + ' against the back\u2019s usual number, against ' + fmtEV(f.full_vs_base - 1) + ' at full strength. That is a small sample, so the rushing lift is the least certain part of the model.'));
+      }
+      append(box, h('p', { class: 'fine' }, 'Players out, NBA: on nights when 12% or more of a team\u2019s usual minutes were missing (' + sr.n.toLocaleString() +
         ' player games), scoring came in ' + fmtEV(sr.actual_vs_base - 1) + ' against each player\u2019s usual number, against ' + fmtEV(sr.full_vs_base - 1) +
         ' at full strength. The projections now carry that lift, which moved their stated chances from about 46% to 48\u201357% on those nights, where real results landed at 50\u201358%.'));
     }
@@ -554,7 +561,10 @@
     append(box, h('span', null, 'bet365 is not in any free feed, so its line and price are typed in by you.'));
     ['nfl', 'nba'].forEach(function (sp) {
       var d = st.docs[sp];
-      if (d && sp === 'nba' && d.injury_report === false) append(box, h('span', null, 'The NBA injury report did not load on the last build, so only players who missed their last game are flagged.'));
+      if (!d || d.injury_report !== false) return;
+      append(box, h('span', null, sp === 'nba'
+        ? 'The NBA injury report did not load on the last build, so only players who missed their last game are flagged.'
+        : 'No NFL injury report is filed for the upcoming week yet. Teams file it midweek, and the next build picks it up.'));
     });
   }
 
