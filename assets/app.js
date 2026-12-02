@@ -178,9 +178,9 @@
   function whyAbsence(r) {
     var lift = r.x.absent_lift || 0;
     if (lift < 0.01 || !r.sidelined || !r.sidelined.players || !r.sidelined.players.length) return null;
-    var names = r.sidelined.players.slice(0, 2).join(' and ');
-    var more = r.sidelined.players.length - 2;
-    return 'With ' + names + (more > 0 ? ' and ' + more + ' more' : '') + ' out, his minutes and usage should rise, worth about ' + Math.round(lift * 100) + '% here.';
+    var who = r.sidelined.players, more = who.length - 2;
+    var names = more > 0 ? who.slice(0, 2).join(', ') + ' and ' + more + ' more' : who.join(' and ');
+    return 'With ' + names + ' out, his minutes and usage should rise, worth about ' + Math.round(lift * 100) + '% here.';
   }
   function why(r) {
     var a = whyAbsence(r);
