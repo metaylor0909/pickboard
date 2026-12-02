@@ -241,3 +241,5 @@ tr.fair th, tr.fair td { font-weight: 700; border-bottom: 0; }
   .gamerow { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .gamerow > span:first-child { grid-column: 1 / -1; }
 }
+
+.outwarn { font-size: 13px; font-weight: 600; color: var(--bad); background: var(--bad-soft); padding: 7px 10px; border-radius: 6px; }

@@ -1,8 +1,9 @@
 """NBA: player projections from minutes, per-minute production and opponent-adjusted defense vs position."""
+import json
 import math
 import numpy as np
 import pandas as pd
-from common import fetch, ew_prior, ew_sum_prior, ratio_curves, count_curve, matchup_check, calibration, ridge_ratings, predict_game, clean
+from common import fetch, norm_name, ew_prior, ew_sum_prior, ratio_curves, count_curve, matchup_check, calibration, ridge_ratings, predict_game, clean
 
 REL = "https://github.com/sportsdataverse/sportsdataverse-data/releases/download"
 NAME_FIX = {"LA Clippers": "Los Angeles Clippers"}
@@ -35,6 +36,30 @@ def load(seasons):
     df["date"] = pd.to_datetime(df.game_date)
     df["player_id"] = df.athlete_id
     return df.sort_values(["player_id", "date"]).reset_index(drop=True)
+
+
+ESPN_INJ = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/injuries"
+
+
+def injuries():
+    """Who is hurt, from ESPN's public injury report: {normalised name: {status, detail}}."""
+    out = {}
+    try:
+        with open(fetch(ESPN_INJ, "nba_injuries.json", 1)) as f:
+            doc = json.load(f)
+    except Exception as e:
+        print("nba injuries unavailable:", e)
+        return out
+    for team in doc.get("injuries") or []:
+        for item in team.get("injuries") or []:
+            ath = item.get("athlete") or {}
+            nm = norm_name(ath.get("displayName") or "")
+            status = (item.get("status") or "").strip()
+            if not nm or not status:
+                continue
+            det = ((item.get("details") or {}).get("type") or "").strip()
+            out[nm] = {"status": status, "detail": det}
+    return out
 
 
 def schedule(season):
@@ -179,6 +204,7 @@ def build_slate(df, sched, sched_prev, weights, season, horizon_days=4, now=None
     last = last[last.season == season]
     team_dates = cur.groupby("team").date.apply(lambda x: sorted(x.unique()))
     counts = cur.groupby("player_id").size()
+    inj = injuries()
 
     out = []
     for row in up.itertuples():
@@ -208,12 +234,14 @@ def build_slate(df, sched, sched_prev, weights, season, horizon_days=4, now=None
                     stats[name] = dict(proj=base * (weights[name]["a"] + weights[name]["w"] * (f - 1)), base=base, opp_factor=f,
                                        opp_rank=ranks.get((opp, p.pos, name)), opp_games=n, last5=hist[-5:], avg=float(np.mean(hist)), median=float(np.median(hist)))
                 if stats:
+                    hurt = inj.get(norm_name(p.athlete_display_name))
+                    status = hurt["status"] if hurt else (None if p.date >= td[-1] else "Missed last game")
                     players.append(dict(id=str(p.player_id), name=p.athlete_display_name, pos=p.pos, team=team, opp=opp, minutes=float(p.min_now),
-                                        status=None if p.date >= td[-1] else "Missed last game", stats=stats))
+                                        status=status, status_detail=(hurt or {}).get("detail") or None, stats=stats))
         out.append(dict(id=str(row.game_id), time=row.tip.strftime("%Y-%m-%dT%H:%M:%SZ"), away=NAME_FIX.get(away, away), home=NAME_FIX.get(home, home),
                         away_abbr=row.away_abbreviation, home_abbr=row.home_abbreviation, line=None, model=model, players=players))
     defense = [dict(team=k[0], pos=k[1], stat=k[2], factor=v[0], games=v[1], rank=ranks.get(k)) for k, v in fac.items()]
-    return out, defense
+    return out, defense, len(inj)
 
 
 def run(season):
@@ -223,11 +251,11 @@ def run(season):
     weights_live, curves_live, _ = fit(df, [season - 2, season - 1], [])
     sched, sched_prev, sched_pp = schedule(season), schedule(season - 1), schedule(season - 2)
     gm = game_backtest(sched_pp, sched_prev)
-    slate, defense = build_slate(df, sched, sched_prev, weights_live, season)
+    slate, defense, n_inj = build_slate(df, sched, sched_prev, weights_live, season)
     meta = {k: dict(label=v["label"], market=v["market"], integer=True) for k, v in STATS.items()}
     return clean(dict(sport="nba", season=season, stats=meta, weights=weights_live, curves=curves_live, games=slate, defense=defense,
                       backtest=dict(props=report, test_season=season - 1, train_season=season - 2, games=gm),
-                      through_date=str(df[df.season == season].date.max().date())))
+                      injury_report=n_inj > 0, through_date=str(df[df.season == season].date.max().date())))
 
 
 if __name__ == "__main__":

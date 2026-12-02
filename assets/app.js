@@ -174,9 +174,11 @@
     if (pct < 1) return r.pl.opp + ' allows about the usual ' + r.label + ' to ' + POS[r.pl.pos] + '.';
     return r.pl.opp + ' allows ' + pct + '% ' + (f > 1 ? 'more' : 'fewer') + ' ' + r.label + ' to ' + POS[r.pl.pos] + ' than those opponents usually get (' + place + ' of ' + n + ').';
   }
+  function isOut(pl) { return /\bout\b|doubtful|missed/i.test(pl.status || ''); }
   function statusChip(pl) {
     if (!pl.status) return null;
-    return h('span', { class: 'status-chip' + (/out|doubtful/i.test(pl.status) ? ' out' : '') }, pl.status);
+    return h('span', { class: 'status-chip' + (isOut(pl) ? ' out' : ''), title: pl.status_detail || null },
+      pl.status + (pl.status_detail ? ' \u00b7 ' + pl.status_detail : ''));
   }
   function evChip(ev, thr, small) {
     var cls = ev >= thr ? 'good' : ev >= -0.01 ? 'flat' : 'bad';
@@ -191,7 +193,7 @@
     var min = MIN_DEF_GAMES[st.sport] || 6, rows = [];
     games.forEach(function (G) {
       G.rows.forEach(function (r) {
-        if (/out|doubtful|missed/i.test(r.pl.status || '') || r.x.opp_games < min || r.pOver == null || r.x.proj < (LEAN_MIN[r.k] || 0)) return;
+        if (isOut(r.pl) || r.x.opp_games < min || r.pOver == null || r.x.proj < (LEAN_MIN[r.k] || 0)) return;
         r.lift = r.pOver - r.pBefore;
         if (side === 'over' ? (r.shift > 0.01 && r.lift > 0.005) : (r.shift < -0.01 && r.lift < -0.005)) rows.push(r);
       });
@@ -349,6 +351,9 @@
         h('div', null, h('span', { class: 'k' }, 'Projection'), h('span', { class: 'v big num' }, fmtNum(r.x.proj)), h('span', { class: 's' }, 'usually ' + fmtNum(r.usual))),
         h('div', null, h('span', { class: 'k' }, 'Matchup'), h('span', { class: 'v' }, h('span', { class: 'chip ' + (r.shift > 0.015 ? 'good' : r.shift < -0.015 ? 'bad' : 'flat') }, fmtEV(r.shift))), h('span', { class: 's' }, 'vs ' + pl.opp)),
         h('div', null, h('span', { class: 'k' }, r.market ? 'Posted line' : 'Typical line'), h('span', { class: 'v num' }, String(r.ref)), h('span', { class: 's' }, 'season avg ' + fmtNum(r.x.avg)))),
+      isOut(pl) ? h('p', { class: 'outwarn' }, pl.status === 'Missed last game'
+        ? 'He sat out his team\u2019s last game. These numbers assume he plays tonight.'
+        : 'Ruled ' + pl.status.toLowerCase() + '. These numbers assume he plays, so treat them as void unless that changes.') : null,
       h('p', { class: 'lean-why' }, why(r)),
       h('div', null,
         h('div', { class: 'bars', 'aria-hidden': 'true' }, r.x.last5.map(function (v) { return h('span', { class: v > c.line ? 'hi' : null, style: 'height:' + Math.max(4, Math.round(v / mx * 100)) + '%' }); })),
@@ -458,6 +463,7 @@
       var pls = G.s.players.filter(function (p) { return p.team === abbr; });
       pls.sort(function (a, b) {
         function top(p) { return Math.max.apply(null, G.rows.filter(function (r) { return r.pl.id === p.id; }).map(function (r) { return r.x.proj / (r.k === 'pass_yds' ? 4 : 1); })); }
+        if (isOut(a) !== isOut(b)) return isOut(a) ? 1 : -1;
         return top(b) - top(a);
       });
       var shown = st.showAllPlayers ? pls : pls.slice(0, 6);
@@ -526,6 +532,10 @@
     var m = st.meta;
     append(box, h('span', null, m ? 'Data built ' + ago(m.updated) + '. ' + (m.odds_source === 'the-odds-api' ? 'Lines come from The Odds API' + (m.credits_remaining != null ? ' (' + Math.round(m.credits_remaining) + ' credits left this month).' : '.') : 'No Odds API key is set, so only the free NFL line source is loaded.') : 'Data status unavailable.'));
     append(box, h('span', null, 'bet365 is not in any free feed, so its line and price are typed in by you.'));
+    ['nfl', 'nba'].forEach(function (sp) {
+      var d = st.docs[sp];
+      if (d && sp === 'nba' && d.injury_report === false) append(box, h('span', null, 'The NBA injury report did not load on the last build, so only players who missed their last game are flagged.'));
+    });
   }
 
   function render() {
