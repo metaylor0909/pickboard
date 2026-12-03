@@ -2,7 +2,7 @@
 import json, os, sys, traceback
 import pandas as pd
 sys.path.insert(0, os.path.dirname(__file__))
-import nfl, nba, odds
+import ledger, nfl, nba, odds
 from common import write_json, clean
 
 OUT = os.environ.get("PB_OUT", os.path.join(os.path.dirname(__file__), "..", "data"))
@@ -26,15 +26,28 @@ def main():
     meta = dict(updated=now.strftime("%Y-%m-%dT%H:%M:%SZ"), sports={}, odds_source="the-odds-api" if key else "free files only")
     nfl_season = now.year if now.month >= 8 else now.year - 1
     nba_season = now.year + 1 if now.month >= 10 else now.year
-    docs = {}
+    docs, frames = {}, {}
     for sport, fn, season in (("nfl", nfl.run, nfl_season), ("nba", nba.run, nba_season)):
         try:
-            docs[sport] = fn(season)
+            frames[sport], docs[sport] = fn(season)
             write_json(os.path.join(OUT, f"{sport}.json"), docs[sport])
-            meta["sports"][sport] = dict(ok=True, games=len(docs[sport]["games"]))
+            meta["sports"][sport] = dict(ok=True, games=len(docs[sport]["games"]),
+                                         bets=sum(len(g.get("bets") or []) for g in docs[sport]["games"]))
         except Exception as e:
             traceback.print_exc()
             meta["sports"][sport] = dict(ok=False, error=str(e)[:200])
+
+    # write down today's bets and settle the ones whose games have finished
+    try:
+        led, record, info = ledger.update(os.path.join(OUT, "ledger.json"),
+                                          {sp: docs[sp]["games"] for sp in docs}, frames, now)
+        write_json(os.path.join(OUT, "ledger.json"), clean(led))
+        write_json(os.path.join(OUT, "record.json"), clean(record))
+        meta["ledger"] = dict(added=info["added"], settled=info["settled"], total=len(led),
+                              open=record["open"], graded=record["settled"])
+    except Exception as e:
+        traceback.print_exc()
+        meta["ledger"] = dict(error=str(e)[:200])
 
     budget = odds.Budget(read("odds_state.json"))
     active = [s for s in ("nfl", "nba") if s in docs and soon(docs[s]["games"], now)]

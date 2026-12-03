@@ -285,3 +285,12 @@ main { gap: 16px; }
 .scorerow { display: flex; flex-wrap: wrap; gap: 6px 28px; }
 .scorerow > div { display: flex; flex-direction: column; gap: 2px; }
 .scorebox .score.muted { color: var(--muted); }
+.recsum { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 10px; }
+.recsum > div { display: flex; flex-direction: column; gap: 2px; }
+.recsum .v { font-weight: 700; font-size: 18px; }
+.recsum .v.big { font: 700 26px/1 var(--display); }
+.recsum .s { font-size: 12px; color: var(--muted); }
+.progress { height: 6px; border-radius: 99px; background: var(--surface-2); overflow: hidden; margin-bottom: 8px; }
+.progress span { display: block; height: 100%; background: var(--accent); }
+.recrow { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 10px; padding: 8px 2px; border-top: 1px solid var(--line); }
+.recrow .num { font-weight: 700; }

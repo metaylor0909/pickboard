@@ -186,20 +186,18 @@
     return a ? whyMatchup(r) + ' ' + a : whyMatchup(r);
   }
   function statBets(G) {
-    var min = MIN_DEF_GAMES[st.sport] || 6, out = [];
-    G.rows.forEach(function (r) {
-      if (isOut(r.pl) || r.x.opp_games < min || r.pOver == null || r.x.proj < (LEAN_MIN[r.k] || 0)) return;
-      var over = r.pOver >= r.pBefore;
-      var p = over ? r.pOver : 1 - r.pOver;
-      var ref = over ? r.pBefore : 1 - r.pBefore;
-      var edge = p - ref;
-      if (edge < MIN_EDGE) return;
-      out.push({ kind: 'stats', score: edge, chance: p, edge: edge, row: r, id: r.id,
-        title: r.pl.name + ' ' + (over ? 'over ' : 'under ') + r.ref + ' ' + r.label,
-        sub: r.pl.team + ' vs ' + r.pl.opp + (r.refKind === 'market' ? '' : ' · typical line'),
-        refLabel: r.refKind === 'market' ? 'market says ' + fmtPct(ref) : 'line splits even without the matchup' });
-    });
-    return out;
+    /* the bets the pipeline wrote down and is tracking; the site only renders them */
+    if (!G.s || !G.s.bets) return [];
+    return G.s.bets.map(function (b) {
+      var r = G.rows.filter(function (x) { return String(x.pl.id) === String(b.player_id) && x.k === b.stat; })[0];
+      if (!r) return null;
+      return { kind: 'stats', score: b.edge, chance: b.chance, edge: b.edge, row: r, line: b.line, side: b.side,
+        id: G.id + '|' + b.player_id + '|' + b.stat,
+        title: b.player + ' ' + b.side + ' ' + b.line + ' ' + b.label,
+        sub: b.team + ' vs ' + b.opp + ' \u00b7 typical line',
+        refLabel: r.market ? 'bet365 and the books have ' + r.market.point + ', where the market gives ' + fmtPct(b.side === 'over' ? r.market.p : 1 - r.market.p)
+          : 'this line splits even without the matchup' };
+    }).filter(Boolean);
   }
   function priceBets(G) {
     if (cur().nBooks < 3) return [];
@@ -618,6 +616,45 @@
     }
     if (!box.firstChild) append(box, h('p', { class: 'empty-line' }, 'Test results load with the data.'));
   }
+  function renderRecord() {
+    var box = $('record');
+    if (!box) return;
+    box.textContent = '';
+    var rc = st.record;
+    if (!rc) { append(box, h('p', { class: 'empty-line' }, 'No record yet.')); return; }
+    if (!rc.settled) {
+      append(box, h('p', { class: 'fine' }, rc.open + ' bets are logged and waiting on results. Grades appear here once those games finish.'));
+      return;
+    }
+    var pct = Math.min(100, Math.round(rc.settled / rc.needed * 100));
+    append(box, h('div', { class: 'recsum' },
+      h('div', null, h('span', { class: 'k' }, 'Graded'), h('span', { class: 'v big num' }, String(rc.settled))),
+      h('div', null, h('span', { class: 'k' }, 'Said they\u2019d hit'), h('span', { class: 'v num' }, fmtPct(rc.predicted, 1))),
+      h('div', null, h('span', { class: 'k' }, 'Actually hit'), h('span', { class: 'v num' }, fmtPct(rc.actual, 1)),
+        h('span', { class: 's' }, 'range ' + fmtPct(rc.actual_low) + '\u2013' + fmtPct(rc.actual_high)))));
+    append(box, h('div', { class: 'progress' }, h('span', { style: 'width:' + pct + '%' })));
+    append(box, h('p', { class: 'fine' }, rc.settled < rc.needed
+      ? rc.settled + ' of about ' + rc.needed + ' graded bets. Until then the record cannot tell a real edge from luck \u2014 the range above shows how wide the uncertainty still is.'
+      : 'Past ' + rc.needed + ' graded bets, the gap between predicted and actual is worth acting on.'));
+    var bands = (rc.bands || []).filter(function (b) { return b.n >= 10; });
+    if (bands.length) {
+      append(box, h('div', { class: 'tablewrap' }, h('table', { class: 'bt' },
+        h('thead', null, h('tr', null, h('th', null, 'Confidence'), h('th', null, 'Bets'), h('th', null, 'Said'), h('th', null, 'Hit'))),
+        h('tbody', null, bands.map(function (b) {
+          return h('tr', null, h('th', null, Math.round(b.lo * 100) + '\u2013' + Math.round(Math.min(b.hi, 1) * 100) + '%'),
+            h('td', { class: 'num' }, String(b.n)), h('td', { class: 'num' }, fmtPct(b.predicted)), h('td', { class: 'num' }, fmtPct(b.actual)));
+        })))));
+    }
+    if ((rc.recent || []).length) {
+      append(box, h('div', { class: 'rows' }, rc.recent.map(function (r) {
+        return h('div', { class: 'recrow' },
+          h('span', { class: 'row-main' }, h('span', { class: 'row-title' }, r.player + ' ' + r.side + ' ' + r.line + ' ' + r.label),
+            h('span', { class: 'row-sub' }, fmtDay(r.date) + ' \u00b7 ' + SPORTS[r.sport] + ' \u00b7 said ' + fmtPct(r.chance))),
+          h('span', { class: 'num' }, r.actual == null ? '\u2014' : fmtNum(r.actual)),
+          h('span', { class: 'tag ' + (r.status === 'hit' ? 'good' : 'warn') }, r.status === 'hit' ? 'Hit' : 'Miss'));
+      })));
+    }
+  }
   function renderDataState() {
     var box = $('datastate');
     if (!box) return;
@@ -654,7 +691,7 @@
     var G = currentGame();
     if (st.loading) append(view, h('p', { class: 'empty-line' }, 'Loading…'));
     else append(view, G ? renderGame(G) : st.search ? renderSearch() : renderSlate());
-    renderBacktest(); renderDataState();
+    renderBacktest(); renderRecord(); renderDataState();
   }
 
   function init() {
@@ -674,6 +711,7 @@
     });
     $('clear365').addEventListener('click', function () { b365 = {}; calc = {}; store.set('b365', b365); store.set('calc', calc); render(); $('saved').textContent = 'Entries cleared.'; });
     getJSON('data/meta.json').then(function (m) { st.meta = m; render(); }).catch(function () { /* optional */ });
+    getJSON('data/record.json').then(function (r) { st.record = r; renderRecord(); }).catch(function () { /* optional */ });
     show('nfl').then(function () { loadSport('nba').then(renderBacktest).catch(function () { /* optional */ }); });
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();

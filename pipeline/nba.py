@@ -4,7 +4,7 @@ import math
 import re
 import numpy as np
 import pandas as pd
-from common import fetch, norm_name, ew_prior, ew_sum_prior, ratio_curves, count_curve, matchup_check, calibration, ridge_ratings, predict_game, clean
+from common import fetch, pick_bets, norm_name, ew_prior, ew_sum_prior, ratio_curves, count_curve, matchup_check, calibration, ridge_ratings, predict_game, clean
 
 REL = "https://github.com/sportsdataverse/sportsdataverse-data/releases/download"
 NAME_FIX = {"LA Clippers": "Los Angeles Clippers"}
@@ -16,6 +16,8 @@ STATS = {
     "pra": dict(col="pra", floor=10, label="points + rebounds + assists", market="player_points_rebounds_assists"),
 }
 HL_MIN, HL_RATE, K_MIN, DEF_N0, MIN_FLOOR = 4.0, 12.0, 80.0, 8.0, 18.0
+FLOORS_BET = {"points": 10, "rebounds": 4, "assists": 3, "threes": 1.5, "pra": 16}
+MIN_OPP_GAMES = 10
 SD_MARGIN, SD_TOTAL = 12.5, 18.0
 
 
@@ -239,7 +241,7 @@ def team_share_lookup(df, season):
     return {k: (float(v.absent_share), float(v.absent_points)) for k, v in g.iterrows()}
 
 
-def build_slate(df, sched, sched_prev, weights, season, horizon_days=4, now=None, absence_cost=0.0):
+def build_slate(df, sched, sched_prev, weights, curves, season, horizon_days=4, now=None, absence_cost=0.0):
     now = now or pd.Timestamp.now(tz="UTC")
     sched = sched.copy(); sched["tip"] = pd.to_datetime(sched.date, utc=True)
     done = sched[sched.status_type_completed]
@@ -321,6 +323,7 @@ def build_slate(df, sched, sched_prev, weights, season, horizon_days=4, now=None
                          home_pts_healthy=pg[0], away_pts_healthy=pg[1], absence_points=dict(home=absence_cost * hs, away=absence_cost * as_))
         out.append(dict(id=str(row.game_id), time=row.tip.strftime("%Y-%m-%dT%H:%M:%SZ"), away=NAME_FIX.get(away, away), home=NAME_FIX.get(home, home),
                         away_abbr=row.away_abbreviation, home_abbr=row.home_abbreviation, line=None, model=model, players=players,
+                        bets=pick_bets(players, {k: dict(label=v["label"]) for k, v in STATS.items()}, weights, curves, FLOORS_BET, MIN_OPP_GAMES),
                         sidelined=team_out))
     defense = [dict(team=k[0], pos=k[1], stat=k[2], factor=v[0], games=v[1], rank=ranks.get(k)) for k, v in fac.items()]
     return out, defense, len(inj)
@@ -335,16 +338,16 @@ def run(season):
     weights_live, curves_live, _ = fit(df, [season - 2, season - 1], [])
     sched, sched_prev, sched_pp = schedule(season), schedule(season - 1), schedule(season - 2)
     gm = game_backtest(sched_pp, sched_prev, team_share_lookup(df, season - 1))
-    slate, defense, n_inj = build_slate(df, sched, sched_prev, weights_live, season, absence_cost=gm["absence_cost_per_share"])
+    slate, defense, n_inj = build_slate(df, sched, sched_prev, weights_live, curves_live, season, absence_cost=gm["absence_cost_per_share"])
     meta = {k: dict(label=v["label"], market=v["market"], integer=True) for k, v in STATS.items()}
-    return clean(dict(sport="nba", season=season, stats=meta, weights=weights_live, curves=curves_live, games=slate, defense=defense,
+    return df, clean(dict(sport="nba", season=season, stats=meta, weights=weights_live, curves=curves_live, games=slate, defense=defense,
                       backtest=dict(props=report, test_season=season - 1, train_season=season - 2, games=gm),
                       injury_report=n_inj > 0, through_date=str(df[df.season == season].date.max().date())))
 
 
 if __name__ == "__main__":
     import json, sys
-    out = run(int(sys.argv[1]) if len(sys.argv) > 1 else 2027)
+    _, out = run(int(sys.argv[1]) if len(sys.argv) > 1 else 2027)
     for k, v in out["backtest"]["props"].items():
         sr = v["short_rotation"]
         print(f"{k:9s} n={v['n']:6d} a={v['scale']} w={v['weight']} b={v['absence']}  MAE model {v['mae_model']:.3f} | no absence {v['mae_no_absence']:.3f} | no matchup {v['mae_no_matchup']:.3f} | season avg {v['mae_season_avg']:.3f}")
