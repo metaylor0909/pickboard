@@ -241,7 +241,7 @@ def team_share_lookup(df, season):
     return {k: (float(v.absent_share), float(v.absent_points)) for k, v in g.iterrows()}
 
 
-def build_slate(df, sched, sched_prev, weights, curves, season, horizon_days=4, now=None, absence_cost=0.0):
+def build_slate(df, sched, sched_prev, weights, curves, season, horizon_days=4, now=None, absence_cost=0.0, prop_lines=None):
     now = now or pd.Timestamp.now(tz="UTC")
     sched = sched.copy(); sched["tip"] = pd.to_datetime(sched.date, utc=True)
     done = sched[sched.status_type_completed]
@@ -323,13 +323,13 @@ def build_slate(df, sched, sched_prev, weights, curves, season, horizon_days=4, 
                          home_pts_healthy=pg[0], away_pts_healthy=pg[1], absence_points=dict(home=absence_cost * hs, away=absence_cost * as_))
         out.append(dict(id=str(row.game_id), time=row.tip.strftime("%Y-%m-%dT%H:%M:%SZ"), away=NAME_FIX.get(away, away), home=NAME_FIX.get(home, home),
                         away_abbr=row.away_abbreviation, home_abbr=row.home_abbreviation, line=None, model=model, players=players,
-                        bets=pick_bets(players, {k: dict(label=v["label"]) for k, v in STATS.items()}, weights, curves, FLOORS_BET, MIN_OPP_GAMES),
+                        bets=pick_bets(players, {k: dict(label=v["label"], market=v["market"]) for k, v in STATS.items()}, weights, curves, FLOORS_BET, MIN_OPP_GAMES, prop_lines),
                         sidelined=team_out))
     defense = [dict(team=k[0], pos=k[1], stat=k[2], factor=v[0], games=v[1], rank=ranks.get(k)) for k, v in fac.items()]
     return out, defense, len(inj)
 
 
-def run(season):
+def run(season, prop_lines=None):
     seasons = [season - 3, season - 2, season - 1, season]
     df = add_baselines(load(seasons))
     df["absent_share"], df["absent_points"] = add_absence(df)
@@ -338,7 +338,7 @@ def run(season):
     weights_live, curves_live, _ = fit(df, [season - 2, season - 1], [])
     sched, sched_prev, sched_pp = schedule(season), schedule(season - 1), schedule(season - 2)
     gm = game_backtest(sched_pp, sched_prev, team_share_lookup(df, season - 1))
-    slate, defense, n_inj = build_slate(df, sched, sched_prev, weights_live, curves_live, season, absence_cost=gm["absence_cost_per_share"])
+    slate, defense, n_inj = build_slate(df, sched, sched_prev, weights_live, curves_live, season, absence_cost=gm["absence_cost_per_share"], prop_lines=prop_lines)
     meta = {k: dict(label=v["label"], market=v["market"], integer=True) for k, v in STATS.items()}
     return df, clean(dict(sport="nba", season=season, stats=meta, weights=weights_live, curves=curves_live, games=slate, defense=defense,
                       backtest=dict(props=report, test_season=season - 1, train_season=season - 2, games=gm),

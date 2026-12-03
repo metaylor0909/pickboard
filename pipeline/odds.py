@@ -55,19 +55,33 @@ def refresh(sport, key, prev, budget, now, has_game_soon, n_sports_active, want_
     doc = dict(source="the-odds-api", fetched_at=now.strftime("%Y-%m-%dT%H:%M:%SZ"), events=events, props=prev.get("props", {}),
                props_fetched_at=prev.get("props_fetched_at"))
     # player props cost one credit per market per game, so only with a healthy balance and only for games in the next day
-    if want_props and sport in PROP_MARKETS and (budget.remaining or 0) > float(os.environ.get("ODDS_PROPS_MIN_CREDITS", "2500")):
+    if want_props and sport in PROP_MARKETS:
         plast = pd.Timestamp(doc["props_fetched_at"]) if doc.get("props_fetched_at") else None
-        if plast is None or (now - plast) >= pd.Timedelta(hours=float(os.environ.get("ODDS_PROPS_EVERY_H", "3"))):
-            props = {}
-            for ev in events:
-                t = pd.Timestamp(ev["commence_time"])
-                if now - pd.Timedelta(hours=1) < t < now + pd.Timedelta(hours=26):
-                    try:
-                        props[ev["id"]] = call(f"/v4/sports/{ev['sport_key']}/events/{ev['id']}/odds", key, budget, markets=PROP_MARKETS[sport],
-                                               oddsFormat="american", dateFormat="iso", bookmakers=BOOKS)
-                    except Exception as e:
-                        print(f"props failed for {ev['id']}: {e}")
-            doc["props"] = props; doc["props_fetched_at"] = doc["fetched_at"]
+        every = pd.Timedelta(hours=float(os.environ.get("ODDS_PROPS_EVERY_H", "6")))
+        if plast is None or (now - plast) >= every:
+            markets = PROP_MARKETS[sport].split(",")
+            # spend what the month can spare, keeping a reserve for game lines
+            per_day = budget.per_day(now)
+            afford = max(int((per_day * (every / pd.Timedelta(days=1))) * 0.6), 0)
+            soon = sorted([e for e in events if now - pd.Timedelta(hours=1) < pd.Timestamp(e["commence_time"]) < now + pd.Timedelta(hours=14)],
+                          key=lambda e: e["commence_time"])
+            if afford >= len(markets):
+                n_games = max(min(len(soon), afford // len(markets)), 0)
+            else:                       # too thin for every market: keep the headline ones
+                markets = markets[:max(afford, 1)]
+                n_games = 1 if afford else 0
+            props = dict(doc.get("props") or {})
+            for ev in soon[:n_games]:
+                try:
+                    props[ev["id"]] = call(f"/v4/sports/{ev['sport_key']}/events/{ev['id']}/odds", key, budget,
+                                           markets=",".join(markets), oddsFormat="american", dateFormat="iso", bookmakers=BOOKS)
+                except Exception as e:
+                    print(f"props failed for {ev['id']}: {e}")
+            # drop props for games that have started
+            doc["props"] = {k: v for k, v in props.items()
+                            if any(e["id"] == k and pd.Timestamp(e["commence_time"]) > now - pd.Timedelta(hours=1) for e in events)}
+            doc["props_fetched_at"] = doc["fetched_at"]
+            doc["props_games"] = len(doc["props"])
     doc["remaining"] = budget.remaining
     return doc
 
@@ -94,3 +108,78 @@ def nflverse_events(games_df, season, now):
             out.append(dict(id=r.game_id, sport_key="americanfootball_nfl", sport_title="NFL", commence_time=r.kick.strftime("%Y-%m-%dT%H:%M:%SZ"),
                             home_team=home, away_team=away, bookmakers=[dict(key="nflverse", title="Consensus line", last_update=stamp, markets=mk)]))
     return dict(source="nflverse", fetched_at=stamp, events=out, props={})
+
+
+# ---------- turning a props feed into usable lines ----------
+def _dec(american):
+    a = float(american)
+    return 1 + a / 100.0 if a > 0 else 1 + 100.0 / abs(a)
+
+
+def devig2(q1, q2):
+    """Strip the margin from a two-sided market. Power method away from the middle, where it fits better."""
+    s = q1 + q2
+    if not (q1 > 0 and q2 > 0) or s <= 0:
+        return None
+    m1 = q1 / s
+    if s <= 1.0001 or 0.3 <= m1 <= 0.7:
+        return m1
+    lo, hi = 1.0, 2.0
+    f = lambda k: q1 ** k + q2 ** k - 1
+    for _ in range(40):
+        if f(hi) <= 0:
+            break
+        hi *= 2
+    for _ in range(60):
+        mid = (lo + hi) / 2
+        if f(mid) > 0:
+            lo = mid
+        else:
+            hi = mid
+    return q1 ** ((lo + hi) / 2)
+
+
+SHARP_W = {"pinnacle": 0.5, "circasports": 0.2, "betonlineag": 0.1, "lowvig": 0.1}
+
+
+def prop_lines(props_by_event):
+    """{(normalised player, market key): {point, p_over, books}} from the posted prop markets.
+    The point kept is the one the most books agree on, and p_over is their blended no-vig chance."""
+    import collections, re
+
+    def norm(s):
+        s = re.sub(r"[^a-z ]", "", str(s).lower().replace("-", " "))
+        s = re.sub(r"\b(jr|sr|ii|iii|iv|v)\b", "", s)
+        return re.sub(r"\s+", " ", s).strip()
+
+    raw = collections.defaultdict(list)
+    for ev in (props_by_event or {}).values():
+        for bk in (ev.get("bookmakers") or []):
+            for mk in (bk.get("markets") or []):
+                sides = collections.defaultdict(dict)
+                for o in (mk.get("outcomes") or []):
+                    if o.get("description") is None or o.get("point") is None:
+                        continue
+                    sides[(norm(o["description"]), float(o["point"]))][o.get("name")] = o.get("price")
+                for (who, point), pr in sides.items():
+                    if "Over" not in pr or "Under" not in pr:
+                        continue
+                    try:
+                        p = devig2(1 / _dec(pr["Over"]), 1 / _dec(pr["Under"]))
+                    except Exception:
+                        continue
+                    if p is None:
+                        continue
+                    raw[(who, mk["key"])].append((point, p, bk.get("key")))
+
+    out = {}
+    for key, rows in raw.items():
+        counts = collections.Counter(r[0] for r in rows)
+        point = counts.most_common(1)[0][0]
+        at = [r for r in rows if r[0] == point]
+        if len(at) < 2:
+            continue
+        tw = sum(SHARP_W.get(b, 0.1) for _, _, b in at)
+        p = sum(SHARP_W.get(b, 0.1) * pr for _, pr, b in at) / tw
+        out[key] = dict(point=point, p_over=round(float(p), 4), books=len(at))
+    return out

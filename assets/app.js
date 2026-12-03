@@ -186,7 +186,7 @@
     return a ? whyMatchup(r) + ' ' + a : whyMatchup(r);
   }
   function statBets(G) {
-    /* the bets the pipeline wrote down and is tracking; the site only renders them */
+    /* the bets the pipeline wrote down and is tracking, always at a line the books actually post */
     if (!G.s || !G.s.bets) return [];
     return G.s.bets.map(function (b) {
       var r = G.rows.filter(function (x) { return String(x.pl.id) === String(b.player_id) && x.k === b.stat; })[0];
@@ -194,9 +194,8 @@
       return { kind: 'stats', score: b.edge, chance: b.chance, edge: b.edge, row: r, line: b.line, side: b.side,
         id: G.id + '|' + b.player_id + '|' + b.stat,
         title: b.player + ' ' + b.side + ' ' + b.line + ' ' + b.label,
-        sub: b.team + ' vs ' + b.opp + ' \u00b7 typical line',
-        refLabel: r.market ? 'bet365 and the books have ' + r.market.point + ', where the market gives ' + fmtPct(b.side === 'over' ? r.market.p : 1 - r.market.p)
-          : 'this line splits even without the matchup' };
+        sub: b.team + ' vs ' + b.opp + ' \u00b7 ' + (b.books || 0) + ' books',
+        refLabel: 'The market prices this side at ' + fmtPct(b.ref) + '; the stats make it ' + fmtPct(b.chance) };
     }).filter(Boolean);
   }
   function priceBets(G) {
@@ -219,6 +218,7 @@
     });
     return out;
   }
+  function noLines(G) { return !!(G.s && G.s.players && G.s.players.length && !(G.s.bets || []).length && !G.propPicks.length); }
   function bestBets(G) {
     var all = statBets(G).concat(priceBets(G)).sort(function (a, b) { return b.score - a.score; });
     return capPerPlayer(all, 2);
@@ -288,7 +288,8 @@
   function betRow(b, rank) {
     var num = b.kind === 'stats' ? fmtPct(b.chance) : fmtEV(b.ev);
     var numSub = b.kind === 'stats' ? 'to hit' : 'value';
-    var chip = b.kind === 'stats' ? h('span', { class: 'chip good sm' }, fmtPP(b.edge) + ' edge') : h('span', { class: 'chip good sm' }, 'Price');
+    var edgeChip = b.kind === 'stats' ? fmtPP(b.edge) + ' vs market' : 'Price';
+    var chip = h('span', { class: 'chip good sm' }, edgeChip);
     return h('article', { class: 'bet' },
       h('div', { class: 'bet-top' },
         rank ? h('span', { class: 'rank' }, rank) : null,
@@ -299,7 +300,7 @@
         if (b.kind === 'stats') {
           var r = b.row;
           return [h('p', { class: 'lean-why' }, why(r)),
-            h('p', { class: 'fine' }, 'Projects ' + fmtNum(r.x.proj) + ', usually ' + fmtNum(r.usual) + '. ' + b.refLabel + '.'),
+            h('p', { class: 'fine' }, b.refLabel + '. Projects ' + fmtNum(r.x.proj) + ', against ' + fmtNum(r.usual) + ' before the matchup.'),
             h('p', { class: 'fine' }, 'Last games: ' + r.x.last5.join(', ') + '.'),
             h('button', { class: 'ghost', type: 'button', onclick: function () { openPlayer(r); } }, 'Open ' + r.pl.name)];
         }
@@ -359,11 +360,12 @@
     games.forEach(function (G) { (G.bets || []).forEach(function (b) { all.push({ b: b, G: G }); }); });
     all.sort(function (x, y) { return y.b.score - x.b.score; });
     all = capPerPlayer(all.map(function (x) { return x.b; }), 1).map(function (b) { return { b: b }; });
-    if (all.length) {
-      out.push(h('section', { class: 'panel' }, h('h3', null, 'Best bets tonight'),
-        h('p', { class: 'panel-sub' }, 'Across every game, strongest first. Tap Why for the reasoning.'),
-        h('div', { class: 'bets' }, all.slice(0, 6).map(function (x, i) { return betRow(x.b, i + 1); }))));
-    }
+    out.push(h('section', { class: 'panel' }, h('h3', null, 'Best bets tonight'),
+      h('p', { class: 'panel-sub' }, all.length ? 'Across every game, strongest first. Every bet is at a line the books actually post.' : null),
+      all.length ? h('div', { class: 'bets' }, all.slice(0, 6).map(function (x, i) { return betRow(x.b, i + 1); }))
+        : h('p', { class: 'empty-line' }, games.some(noLines)
+          ? 'Posted prop lines have not loaded for tonight. The free Odds API plan covers only a few games a day, so most nights there is nothing to compare against. Open any game and type the bet365 line on a player to get its chance straight away.'
+          : 'Nothing clears the bar tonight. The stats and the market agree, which is the usual case.')));
     return out;
   }
 
@@ -508,7 +510,8 @@
     var bets = G.bets || [];
     out.push(h('section', { class: 'panel' }, h('h3', null, 'Best bets'),
       bets.length ? h('div', { class: 'bets' }, bets.slice(0, 5).map(function (b, i) { return betRow(b, i + 1); }))
-        : h('p', { class: 'empty-line' }, 'Nothing clears the bar in this game. The stats and the market agree, which is the usual case.')));
+        : h('p', { class: 'empty-line' }, noLines(G) ? 'No posted prop lines are loaded for this game, so there is nothing to bet against yet. Open a player below and type the bet365 line to get its chance.'
+          : 'Nothing clears the bar in this game. The stats and the market agree, which is the usual case.')));
 
     var lineCards = ['ml', 'spread', 'total'].map(function (type) {
       return G.picks.filter(function (p) { return p.type === type; }).sort(function (a, b) { return a.side - b.side; });

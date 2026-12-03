@@ -94,33 +94,38 @@ def mid_line(curves, proj):
     return round(best, 1)
 
 
-def pick_bets(players, stats_meta, weights, curves, floors, min_opp_games, min_edge=0.03, cap_per_player=2):
-    """The bets this model is actually claiming: where the matchup and absences move a player's
-    chance away from the line a matchup-blind projection would set."""
+def pick_bets(players, stats_meta, weights, curves, floors, min_opp_games, lines=None,
+              min_edge=0.04, cap_per_player=2):
+    """The bets this model claims, always at the line the books actually post. Without a posted
+    line there is no bet: comparing a projection with a line nobody offers proves nothing."""
+    lines = lines or {}
     out = []
     for pl in players:
         if re.search(r"\bout\b|doubtful|missed", str(pl.get("status") or ""), re.I):
             continue
+        who = norm_name(pl["name"])
         got = 0
         for key, x in sorted(pl["stats"].items(), key=lambda kv: -(kv[1]["proj"])):
             if x.get("opp_games", 0) < min_opp_games or x["proj"] < floors.get(key, 0):
                 continue
-            cv, w = curves[key], weights[key]
-            neutral = x["base"] * w["a"]
-            if not (neutral > 0):
+            posted = lines.get((who, stats_meta[key]["market"]))
+            if not posted:
                 continue
-            line = mid_line(cv, neutral)
-            p_now, p_was = p_over(cv, x["proj"], line), p_over(cv, neutral, line)
-            over = p_now >= p_was
-            chance = p_now if over else 1 - p_now
-            ref = p_was if over else 1 - p_was
+            cv = curves[key]
+            line = posted["point"]
+            p_over_model = p_over(cv, x["proj"], line)
+            mkt_over = posted["p_over"]
+            over = p_over_model >= mkt_over
+            chance = p_over_model if over else 1 - p_over_model
+            ref = mkt_over if over else 1 - mkt_over
             edge = chance - ref
             if edge < min_edge or got >= cap_per_player:
                 continue
             got += 1
             out.append(dict(player_id=str(pl["id"]), player=pl["name"], team=pl["team"], opp=pl["opp"],
                             stat=key, label=stats_meta[key]["label"], line=line, side="over" if over else "under",
-                            chance=chance, ref=ref, edge=edge, proj=x["proj"], usual=neutral))
+                            chance=chance, ref=ref, edge=edge, proj=x["proj"], books=posted["books"],
+                            usual=x["base"] * weights[key]["a"]))
     return sorted(out, key=lambda b: -b["edge"])
 
 

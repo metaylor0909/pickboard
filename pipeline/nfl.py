@@ -276,7 +276,7 @@ def norm_cdf(x):
     return 0.5 * (1 + math.erf(x / math.sqrt(2)))
 
 
-def build_slate(df, g, weights, curves, season, horizon_days=9, now=None, qb_cost=0.0):
+def build_slate(df, g, weights, curves, season, horizon_days=9, now=None, qb_cost=0.0, prop_lines=None):
     """Projections for every upcoming game in the next few days."""
     now = now or pd.Timestamp.now(tz="America/New_York")
     g = g[(g.season == season)].copy()
@@ -400,13 +400,13 @@ def build_slate(df, g, weights, curves, season, horizon_days=9, now=None, qb_cos
                                   ml_home=None if pd.isna(row.home_moneyline) else int(row.home_moneyline), ml_away=None if pd.isna(row.away_moneyline) else int(row.away_moneyline),
                                   source="nflverse schedule file"),
                         model=model, players=players,
-                        bets=pick_bets(players, {k: dict(label=v["label"]) for k, v in STATS.items()}, weights, curves, FLOORS_BET, MIN_OPP_GAMES),
+                        bets=pick_bets(players, {k: dict(label=v["label"], market=v["market"]) for k, v in STATS.items()}, weights, curves, FLOORS_BET, MIN_OPP_GAMES, prop_lines),
                         sidelined={t: {k: v for k, v in d.items() if k != "shares"} for t, d in sidelined.items()}))
     defense = [dict(team=k[0], pos=k[1], stat=k[2], factor=v[0], games=v[1], rank=ranks.get(k)) for k, v in fac.items() if k[1] in STATS[k[2]]["pos"]]
     return out, defense, bool(out_by_team)
 
 
-def run(season, verbose=True):
+def run(season, verbose=True, prop_lines=None):
     seasons = [season - 3, season - 2, season - 1, season]
     df = add_absence(add_baselines(load(seasons)), seasons)
     df = add_matchup(df, seasons)
@@ -417,7 +417,7 @@ def run(season, verbose=True):
     team_abs = {(sn, int(wk), tm): (sh, qb) for sn, wk, tm, sh, qb in
                 zip(df.season, df.week, df.team, df.team_absent, df.qb_out)}
     gm = game_model_backtest(g, [season - 2, season - 1], team_abs)
-    slate, defense, has_inj = build_slate(df, g, weights_live, curves_live, season, qb_cost=gm["qb_out_cost"])
+    slate, defense, has_inj = build_slate(df, g, weights_live, curves_live, season, qb_cost=gm["qb_out_cost"], prop_lines=prop_lines)
     meta = {k: dict(label=v["label"], market=v["market"], integer=True) for k, v in STATS.items()}
     return df, clean(dict(sport="nfl", season=season, stats=meta, weights=weights_live, curves=curves_live, games=slate, defense=defense, injury_report=has_inj,
                       backtest=dict(props=report, test_season=season - 1, train_season=season - 2, games=gm),
