@@ -157,6 +157,26 @@ def add_absence(df, seasons):
                 if k > 0:
                     miss += float(h[1][k - 1])
             shares[(season, week, team, pool)] = min(miss / denom[pool], 0.6)
+    qb_out = {}
+    for (season, week, team), ids in inj.items():
+        h = [(hist.get(("targets", pid)), pid) for pid in ids]
+        qb_out[(season, week, team)] = 0.0
+    # a starting quarterback counts separately: his replacement is another quarterback
+    qb_vol = df[df.position == "QB"].sort_values("t")
+    qb_hist = {pid: (g["t"].to_numpy(), g["pass_yds_vol"].to_numpy()) for pid, g in qb_vol.groupby("player_id", sort=False)}
+    for (season, week, team), ids in inj.items():
+        t = season * 100 + week
+        best = 0.0
+        for pid in ids:
+            h = qb_hist.get(pid)
+            if not h:
+                continue
+            k = np.searchsorted(h[0], t)
+            if k > 0:
+                best = max(best, float(h[1][k - 1]))
+        qb_out[(season, week, team)] = 1.0 if best >= 15 else 0.0   # 15+ pass attempts a game = a starter
+    df["team_absent"] = [shares.get((sn, wk, tm, "targets"), 0.0) for sn, wk, tm in zip(df.season, df.week, df.team)]
+    df["qb_out"] = [qb_out.get((sn, wk, tm), 0.0) for sn, wk, tm in zip(df.season, df.week, df.team)]
     for name, pool in POOL.items():
         vals = [shares.get((sn, wk, tm, pool), 0.0) for sn, wk, tm in zip(df.season, df.week, df.team)]
         in_pool = df.position.isin(POOL_POS[pool]) | (name == "pass_yds")
@@ -204,7 +224,7 @@ def fit(df, train_seasons, test_seasons):
     return weights, curves, report
 
 
-def game_model_backtest(g, seasons):
+def game_model_backtest(g, seasons, team_abs=None):
     """Team ratings from scores, tested against the closing spread and total."""
     res = []
     for season in seasons:
@@ -220,14 +240,32 @@ def game_model_backtest(g, seasons):
                 p = predict_game(r, row.home_team, row.away_team)
                 if p is None or pd.isna(row.spread_line) or pd.isna(row.total_line):
                     continue
-                res.append(dict(m=p[0] - p[1], tot=p[0] + p[1], line=row.spread_line, tl=row.total_line, act_m=row.home_score - row.away_score, act_t=row.home_score + row.away_score))
+                ta = team_abs or {}
+                hk, ak = (season, int(row.week), row.home_team), (season, int(row.week), row.away_team)
+                res.append(dict(m=p[0] - p[1], tot=p[0] + p[1], line=row.spread_line, tl=row.total_line,
+                                act_m=row.home_score - row.away_score, act_t=row.home_score + row.away_score,
+                                hp=p[0], ap=p[1], hs=row.home_score, as_=row.away_score,
+                                h_sh=ta.get(hk, (0.0, 0.0))[0], a_sh=ta.get(ak, (0.0, 0.0))[0],
+                                h_qb=ta.get(hk, (0.0, 0.0))[1], a_qb=ta.get(ak, (0.0, 0.0))[1]))
     d = pd.DataFrame(res)
     d["side"] = np.sign(d.m - d.line); d["cover"] = np.sign(d.act_m - d.line)
     d["ou"] = np.sign(d.tot - d.tl); d["ou_res"] = np.sign(d.act_t - d.tl)
     def rec(mask, a, b):
         x = d[mask & (d[b] != 0)]
         return dict(n=int(len(x)), hit=float((x[a] == x[b]).mean()) if len(x) else None)
+    sh = np.concatenate([d.h_sh.values, d.a_sh.values]); qb = np.concatenate([d.h_qb.values, d.a_qb.values])
+    resid = np.concatenate([(d.hs - d.hp).values, (d.as_ - d.ap).values])
+    ok = np.isfinite(sh) & np.isfinite(resid) & np.isfinite(qb)
+    cost_sh = cost_qb = 0.0
+    if ok.sum() > 100:
+        X = np.column_stack([sh[ok], qb[ok]])
+        if X.std(axis=0).min() > 1e-6:
+            c = np.linalg.lstsq(X, resid[ok], rcond=None)[0]
+            cost_sh, cost_qb = float(c[0]), float(c[1])
+    qbm = qb > 0.5
     return dict(games=int(len(d)), mae_margin_model=float((d.m - d.act_m).abs().mean()), mae_margin_line=float((d.line - d.act_m).abs().mean()),
+                absence_cost_per_share=round(min(max(cost_sh, -40.0), 0.0), 2), qb_out_cost=round(min(max(cost_qb, -20.0), 0.0), 2),
+                qb_out_check=dict(n=int(qbm.sum()), qb_out_resid=float(resid[qbm].mean()) if qbm.sum() else None, qb_in_resid=float(resid[~qbm].mean())),
                 ats_all=rec(d.side != 0, "side", "cover"), ats_2pt=rec((d.m - d.line).abs() >= 2, "side", "cover"), ats_4pt=rec((d.m - d.line).abs() >= 4, "side", "cover"),
                 totals_all=rec(d.ou != 0, "ou", "ou_res"), totals_3pt=rec((d.tot - d.tl).abs() >= 3, "ou", "ou_res"))
 
@@ -236,7 +274,7 @@ def norm_cdf(x):
     return 0.5 * (1 + math.erf(x / math.sqrt(2)))
 
 
-def build_slate(df, g, weights, curves, season, horizon_days=9, now=None):
+def build_slate(df, g, weights, curves, season, horizon_days=9, now=None, qb_cost=0.0):
     """Projections for every upcoming game in the next few days."""
     now = now or pd.Timestamp.now(tz="America/New_York")
     g = g[(g.season == season)].copy()
@@ -288,9 +326,12 @@ def build_slate(df, g, weights, curves, season, horizon_days=9, now=None):
     name_by_id = dict(zip(last.player_id, last.player_display_name))
 
     def team_absence(week, team):
-        """How much of this team's usual targets and carries is listed out, and who."""
+        """How much of this team's usual targets and carries is listed out, who, and whether the starter at quarterback is among them."""
         ids = out_by_team.get((int(week), team), set())
         rows = last[last.player_id.isin(ids)]
+        qb = rows[(rows.position == "QB") & (rows.pass_yds_vol >= 15)]
+        qb_out = 1.0 if len(qb) else 0.0
+        qb_name = qb.sort_values("pass_yds_vol").player_display_name.iloc[-1] if len(qb) else None
         shares, missing = {}, []
         for pool, poss in POOL_POS.items():
             sub = rows[rows.position.isin(poss)]
@@ -302,24 +343,30 @@ def build_slate(df, g, weights, curves, season, horizon_days=9, now=None):
             vol = max(float(getattr(r, "targets_now", 0.0)), float(getattr(r, "carries_now", 0.0)))
             if vol >= 1.5:
                 missing.append((name_by_id.get(r.player_id, ""), vol))
-        return shares, [n for n, _ in sorted(missing, key=lambda x: -x[1])]
+        return shares, [n for n, _ in sorted(missing, key=lambda x: -x[1])], qb_out, qb_name
 
     out = []
     for row in up.itertuples():
         sidelined = {}
+        for tm in (row.away_team, row.home_team):
+            sh, miss, qbo, qbn = team_absence(row.week, tm)
+            sidelined[tm] = dict(share=sh.get("targets", 0.0), players=miss, qb_out=qbo, qb_name=qbn, shares=sh)
         pg = predict_game(ratings, row.home_team, row.away_team)
         model = None
         if pg:
-            m, tot = pg[0] - pg[1], pg[0] + pg[1]
-            model = dict(home_pts=pg[0], away_pts=pg[1], margin=m, total=tot, p_home=norm_cdf(m / SD_MARGIN))
+            hq = sidelined[row.home_team]["qb_out"] * qb_cost
+            aq = sidelined[row.away_team]["qb_out"] * qb_cost
+            hp, ap = pg[0] + hq, pg[1] + aq
+            m, tot = hp - ap, hp + ap
+            model = dict(home_pts=hp, away_pts=ap, margin=m, total=tot, p_home=norm_cdf(m / SD_MARGIN),
+                         home_pts_healthy=pg[0], away_pts_healthy=pg[1], absence_points=dict(home=hq, away=aq))
             if not pd.isna(row.spread_line):
                 model["p_home_cover"] = norm_cdf((m - row.spread_line) / SD_MARGIN)
             if not pd.isna(row.total_line):
                 model["p_over"] = norm_cdf((tot - row.total_line) / SD_TOTAL)
         players = []
         for team, opp in ((row.away_team, row.home_team), (row.home_team, row.away_team)):
-            shares, missing = team_absence(row.week, team)
-            sidelined[team] = dict(share=shares.get("targets", 0.0), players=missing)
+            shares = sidelined[team]["shares"]
             cand = last[(last.team == team) & (last.t >= team_last_t.get(team, 0) - 2)]
             for p in cand.itertuples():
                 if counts.get(p.player_id, 0) < 3:
@@ -350,7 +397,8 @@ def build_slate(df, g, weights, curves, season, horizon_days=9, now=None):
                         line=dict(spread_home=None if pd.isna(row.spread_line) else -float(row.spread_line), total=None if pd.isna(row.total_line) else float(row.total_line),
                                   ml_home=None if pd.isna(row.home_moneyline) else int(row.home_moneyline), ml_away=None if pd.isna(row.away_moneyline) else int(row.away_moneyline),
                                   source="nflverse schedule file"),
-                        model=model, players=players, sidelined=sidelined))
+                        model=model, players=players,
+                        sidelined={t: {k: v for k, v in d.items() if k != "shares"} for t, d in sidelined.items()}))
     defense = [dict(team=k[0], pos=k[1], stat=k[2], factor=v[0], games=v[1], rank=ranks.get(k)) for k, v in fac.items() if k[1] in STATS[k[2]]["pos"]]
     return out, defense, bool(out_by_team)
 
@@ -363,8 +411,10 @@ def run(season, verbose=True):
     weights, curves, report = fit(df, [season - 2], [season - 1])
     # refit weights and curves on both finished seasons for live use
     weights_live, curves_live, _ = fit(df, [season - 2, season - 1], [season])
-    gm = game_model_backtest(g, [season - 2, season - 1])
-    slate, defense, has_inj = build_slate(df, g, weights_live, curves_live, season)
+    team_abs = {(sn, int(wk), tm): (sh, qb) for sn, wk, tm, sh, qb in
+                zip(df.season, df.week, df.team, df.team_absent, df.qb_out)}
+    gm = game_model_backtest(g, [season - 2, season - 1], team_abs)
+    slate, defense, has_inj = build_slate(df, g, weights_live, curves_live, season, qb_cost=gm["qb_out_cost"])
     meta = {k: dict(label=v["label"], market=v["market"], integer=True) for k, v in STATS.items()}
     return clean(dict(sport="nfl", season=season, stats=meta, weights=weights_live, curves=curves_live, games=slate, defense=defense, injury_report=has_inj,
                       backtest=dict(props=report, test_season=season - 1, train_season=season - 2, games=gm),

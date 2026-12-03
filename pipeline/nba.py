@@ -100,9 +100,10 @@ def defense_factors(d):
 
 
 def add_absence(df):
-    """For each player-game: how much of the team's usual rotation was missing, as a share of 240 minutes.
-    Built only from earlier games, so it never peeks at the game being projected."""
+    """For each player-game: how much of the team's usual rotation was missing, both as a share of
+    240 minutes and as the points those missing players normally score. Earlier games only."""
     share = pd.Series(0.0, index=df.index)
+    pts = pd.Series(0.0, index=df.index)
     for (_, _), g in df.groupby(["season", "team"], sort=False):
         g = g.sort_values("date")
         dates = list(dict.fromkeys(g.date.tolist()))
@@ -110,11 +111,14 @@ def add_absence(df):
             if i < 3:
                 continue
             window = g[(g.date < d) & (g.date >= dates[max(0, i - 4)])]
-            rot = window[window.min_proj >= MIN_FLOOR].groupby("player_id").min_proj.last()
+            rot = window[window.min_proj >= MIN_FLOOR].groupby("player_id")
+            mins = rot.min_proj.last()
+            scoring = rot.points_base.last()
             today = g[g.date == d]
-            missing = float(rot[~rot.index.isin(set(today.player_id))].sum())
-            share.loc[today.index] = missing / 240.0
-    return share.clip(0, 0.5)
+            gone = ~mins.index.isin(set(today.player_id))
+            share.loc[today.index] = float(mins[gone].sum()) / 240.0
+            pts.loc[today.index] = float(scoring[gone].sum())
+    return share.clip(0, 0.5), pts.clip(0, 80)
 
 
 def add_matchup(df, seasons, step_days=3):
@@ -191,7 +195,8 @@ def norm_cdf(x):
     return 0.5 * (1 + math.erf(x / math.sqrt(2)))
 
 
-def game_backtest(sched_prev, sched_cur):
+def game_backtest(sched_prev, sched_cur, team_share=None):
+    """Walk-forward team ratings, and how much a short rotation actually costs a team in points."""
     done = sched_cur[sched_cur.status_type_completed].sort_values("date")
     dates = sorted(pd.to_datetime(done.date).dt.date.unique())
     res = []
@@ -202,13 +207,39 @@ def game_backtest(sched_prev, sched_cur):
         r = ridge_ratings(tr.home_display_name, tr.away_display_name, tr.home_score, tr.away_score, tr.w, lam=6.0)
         for row in week.itertuples():
             p = predict_game(r, row.home_display_name, row.away_display_name)
-            if p:
-                res.append(dict(m=p[0] - p[1], t=p[0] + p[1], am=row.home_score - row.away_score, tt=row.home_score + row.away_score))
+            if not p:
+                continue
+            day = pd.Timestamp(row.date).date()
+            sh = (team_share or {})
+            res.append(dict(m=p[0] - p[1], t=p[0] + p[1], am=row.home_score - row.away_score, tt=row.home_score + row.away_score,
+                            hp=p[0], ap=p[1], hs=row.home_score, as_=row.away_score,
+                            h_sh=float(sh.get((day, row.home_abbreviation), (0.0, 0.0))[1]), a_sh=float(sh.get((day, row.away_abbreviation), (0.0, 0.0))[1])))
     d = pd.DataFrame(res)
-    return dict(games=int(len(d)), winner_hit=float((np.sign(d.m) == np.sign(d.am)).mean()), mae_margin=float((d.m - d.am).abs().mean()), mae_total=float((d.t - d.tt).abs().mean()))
+    out = dict(games=int(len(d)), winner_hit=float((np.sign(d.m) == np.sign(d.am)).mean()),
+               mae_margin=float((d.m - d.am).abs().mean()), mae_total=float((d.t - d.tt).abs().mean()))
+    # points a team actually loses per unit of missing rotation, from both sides of every game
+    sh = np.concatenate([d.h_sh.values, d.a_sh.values])
+    resid = np.concatenate([(d.hs - d.hp).values, (d.as_ - d.ap).values])
+    ok = np.isfinite(sh) & np.isfinite(resid)
+    cost = 0.0
+    if ok.sum() > 100 and sh[ok].std() > 1e-6:
+        cost = float(np.linalg.lstsq(sh[ok].reshape(-1, 1), resid[ok], rcond=None)[0][0])
+    cost = round(min(max(cost, -1.0), 0.0), 3)       # points kept per point of scoring removed
+    thin = sh > 12.0
+    out["absence_cost_per_share"] = cost
+    out["absence_check"] = dict(n=int(thin.sum()), short_resid=float(resid[thin].mean()) if thin.sum() else None,
+                                full_resid=float(resid[~thin].mean()))
+    return out
 
 
-def build_slate(df, sched, sched_prev, weights, season, horizon_days=4, now=None):
+def team_share_lookup(df, season):
+    """{(date, team abbr): (share of rotation missing, points of scoring missing)}."""
+    cur = df[df.season == season]
+    g = cur.groupby([cur.date.dt.date, "team"])[["absent_share", "absent_points"]].first()
+    return {k: (float(v.absent_share), float(v.absent_points)) for k, v in g.iterrows()}
+
+
+def build_slate(df, sched, sched_prev, weights, season, horizon_days=4, now=None, absence_cost=0.0):
     now = now or pd.Timestamp.now(tz="UTC")
     sched = sched.copy(); sched["tip"] = pd.to_datetime(sched.date, utc=True)
     done = sched[sched.status_type_completed]
@@ -245,8 +276,6 @@ def build_slate(df, sched, sched_prev, weights, season, horizon_days=4, now=None
         home, away = row.home_display_name, row.away_display_name
         pg = predict_game(ratings, home, away)
         model = None
-        if pg:
-            model = dict(home_pts=pg[0], away_pts=pg[1], margin=pg[0] - pg[1], total=pg[0] + pg[1], p_home=norm_cdf((pg[0] - pg[1]) / SD_MARGIN))
         players = []
         for team, opp in ((row.away_abbreviation, row.home_abbreviation), (row.home_abbreviation, row.away_abbreviation)):
             td = team_dates.get(team, [])
@@ -280,7 +309,16 @@ def build_slate(df, sched, sched_prev, weights, season, horizon_days=4, now=None
                     status = hurt["status"] if hurt else (None if p.date >= td[-1] else "Missed last game")
                     players.append(dict(id=str(p.player_id), name=p.athlete_display_name, pos=p.pos, team=team, opp=opp, minutes=float(p.min_now),
                                         status=status, status_detail=(hurt or {}).get("detail") or None, stats=stats))
-            team_out[team] = dict(share=absent_share, players=[n for n, _ in sorted(sidelined, key=lambda x: -x[1])])
+            lost = sum(float(p.points_now) for p in cand.itertuples()
+                       if OUT_RE.search((inj.get(norm_name(p.athlete_display_name)) or {}).get("status", "") or ""))
+            team_out[team] = dict(share=absent_share, points_out=round(lost, 1),
+                                  players=[n for n, _ in sorted(sidelined, key=lambda x: -x[1])])
+        if pg:
+            hs = team_out.get(row.home_abbreviation, {}).get("points_out", 0.0)
+            as_ = team_out.get(row.away_abbreviation, {}).get("points_out", 0.0)
+            hp, ap = pg[0] + absence_cost * hs, pg[1] + absence_cost * as_
+            model = dict(home_pts=hp, away_pts=ap, margin=hp - ap, total=hp + ap, p_home=norm_cdf((hp - ap) / SD_MARGIN),
+                         home_pts_healthy=pg[0], away_pts_healthy=pg[1], absence_points=dict(home=absence_cost * hs, away=absence_cost * as_))
         out.append(dict(id=str(row.game_id), time=row.tip.strftime("%Y-%m-%dT%H:%M:%SZ"), away=NAME_FIX.get(away, away), home=NAME_FIX.get(home, home),
                         away_abbr=row.away_abbreviation, home_abbr=row.home_abbreviation, line=None, model=model, players=players,
                         sidelined=team_out))
@@ -291,13 +329,13 @@ def build_slate(df, sched, sched_prev, weights, season, horizon_days=4, now=None
 def run(season):
     seasons = [season - 3, season - 2, season - 1, season]
     df = add_baselines(load(seasons))
-    df["absent_share"] = add_absence(df)
+    df["absent_share"], df["absent_points"] = add_absence(df)
     df = add_matchup(df, seasons)
     weights, curves, report = fit(df, [season - 2], [season - 1])
     weights_live, curves_live, _ = fit(df, [season - 2, season - 1], [])
     sched, sched_prev, sched_pp = schedule(season), schedule(season - 1), schedule(season - 2)
-    gm = game_backtest(sched_pp, sched_prev)
-    slate, defense, n_inj = build_slate(df, sched, sched_prev, weights_live, season)
+    gm = game_backtest(sched_pp, sched_prev, team_share_lookup(df, season - 1))
+    slate, defense, n_inj = build_slate(df, sched, sched_prev, weights_live, season, absence_cost=gm["absence_cost_per_share"])
     meta = {k: dict(label=v["label"], market=v["market"], integer=True) for k, v in STATS.items()}
     return clean(dict(sport="nba", season=season, stats=meta, weights=weights_live, curves=curves_live, games=slate, defense=defense,
                       backtest=dict(props=report, test_season=season - 1, train_season=season - 2, games=gm),

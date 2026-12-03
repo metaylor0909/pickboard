@@ -15,105 +15,89 @@
   <div class="wrap top-in">
     <div class="brand">
       <span class="mark" aria-hidden="true">PB</span>
-      <div>
-        <h1>Pick Board</h1>
-        <p>Matchup stats and fair prices for NFL, NBA, MLB and tennis</p>
-      </div>
+      <h1>Pick Board</h1>
     </div>
-    <nav aria-label="Sections">
-      <a href="#board">Board</a>
-      <a href="#setup">Setup</a>
-      <a href="#method">How it works</a>
-    </nav>
+    <form id="searchForm" role="search">
+      <label class="sr" for="q">Find a matchup</label>
+      <div class="searchbox">
+        <input type="search" id="q" placeholder="Jaguars vs Texans" autocomplete="off">
+        <button type="submit" class="primary">Find</button>
+      </div>
+    </form>
   </div>
 </header>
 
 <main class="wrap">
-  <section id="board">
-    <div class="controls">
-      <div class="seg" id="sports" role="tablist" aria-label="Sport">
-        <button type="button" role="tab" data-sport="nfl">NFL</button>
-        <button type="button" role="tab" data-sport="nba">NBA</button>
-        <button type="button" role="tab" data-sport="mlb">MLB</button>
-        <button type="button" role="tab" data-sport="tennis">Tennis</button>
-      </div>
-      <div class="datestrip" id="dates" aria-label="Dates with games"></div>
-      <div class="find">
-        <div class="field">
-          <label for="date">Night</label>
-          <input type="date" id="date">
-        </div>
-        <form class="field grow" id="searchForm" role="search">
-          <label for="q">Matchup</label>
-          <div class="searchbox">
-            <input type="search" id="q" placeholder="Jaguars vs Texans" autocomplete="off">
-            <button type="submit" class="primary">Find</button>
+  <div class="controls">
+    <div class="seg" id="sports" role="tablist" aria-label="Sport">
+      <button type="button" role="tab" data-sport="nfl">NFL</button>
+      <button type="button" role="tab" data-sport="nba">NBA</button>
+      <button type="button" role="tab" data-sport="mlb">MLB</button>
+      <button type="button" role="tab" data-sport="tennis">Tennis</button>
+    </div>
+    <div class="datestrip" id="dates" aria-label="Dates with games"></div>
+  </div>
+  <div id="notice"></div>
+  <div id="view"></div>
+
+  <details class="ref">
+    <summary>Settings and how it works</summary>
+    <div class="ref-in">
+      <form id="setupForm">
+        <div class="formgrid">
+          <div class="field">
+            <label for="bankroll">Bankroll ($)</label>
+            <input type="number" id="bankroll" min="0" step="50" inputmode="numeric">
           </div>
-        </form>
+          <div class="field">
+            <label for="kelly">Stake sizing</label>
+            <select id="kelly">
+              <option value="0.125">Eighth Kelly (cautious)</option>
+              <option value="0.25">Quarter Kelly (default)</option>
+              <option value="0.5">Half Kelly (aggressive)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="date">Jump to a date</label>
+            <input type="date" id="date">
+          </div>
+        </div>
+        <div class="actions">
+          <button type="submit" class="primary">Save</button>
+          <button type="button" class="ghost" id="clear365">Clear my bet365 entries</button>
+          <span id="saved" class="fine" aria-live="polite"></span>
+        </div>
+      </form>
+      <div id="datastate" class="datastate"></div>
+
+      <div class="method">
+        <div>
+          <h3>Where the numbers come from</h3>
+          <p>Each player starts from his own recent workload and long-run efficiency. That is then moved by how much the opposing defense allows to his position, measured against what those opponents usually produce, and by who is ruled out &mdash; the minutes, carries and targets a missing player would have taken go to someone, and the size of that lift is measured from past games.</p>
+        </div>
+        <div>
+          <h3>Chance, not a projection</h3>
+          <p>A projection is an average and a betting line sits near the middle outcome, so a projection above the line does not by itself make the over a good bet. Each projection is turned into a chance using how real results have spread around past projections of the same size.</p>
+        </div>
+        <div>
+          <h3>What counts as a bet</h3>
+          <p>Two kinds. A <strong>stats edge</strong> is where the model&rsquo;s chance beats the number a matchup-blind projection would set, or the posted line when one is loaded. A <strong>price edge</strong> is where one book&rsquo;s price beats the fair price blended across books. They are different things, so each is labelled.</p>
+        </div>
+        <div>
+          <h3>Projected score</h3>
+          <p>From opponent-adjusted scoring. An NFL team is docked points when its starting quarterback is ruled out, which is what that cost teams in past games. No NBA adjustment is applied, because teams missing a big share of their usual scoring did not score measurably worse against this rating &mdash; a limit of the measure rather than proof it does not matter. The score is shown next to what the betting line implies, and where they disagree the line is the better guide: this model has never beaten a closing spread, so it is context only, not a reason to bet a side or total.</p>
+        </div>
+        <div class="full">
+          <h3>How it has tested</h3>
+          <div id="backtest"></div>
+        </div>
+        <div class="full">
+          <h3>What it cannot do</h3>
+          <p>These are estimates and no pick is a sure thing. The projections have been checked against game results, not against sportsbook prop lines, so they show which outcomes are likelier, not that betting them makes money. The absence lift is spread evenly across everyone in a role, so a true feature back is treated like a committee. A backup quarterback&rsquo;s effect on his receivers is not modelled. Late scratches, role changes and weather are not in the stats until the next update. A standard &minus;110 bet has to win 52.4% of the time just to break even.</p>
+        </div>
       </div>
     </div>
-    <div id="notice"></div>
-    <div id="view"></div>
-  </section>
-
-  <section id="setup" class="panel">
-    <h2>Setup</h2>
-    <form id="setupForm">
-      <div class="formgrid">
-        <div class="field">
-          <label for="bankroll">Bankroll ($)</label>
-          <input type="number" id="bankroll" min="0" step="50" inputmode="numeric">
-          <p class="fine">Used only to size suggested stakes.</p>
-        </div>
-        <div class="field">
-          <label for="kelly">Stake sizing</label>
-          <select id="kelly">
-            <option value="0.125">Eighth Kelly (cautious)</option>
-            <option value="0.25">Quarter Kelly (default)</option>
-            <option value="0.5">Half Kelly (aggressive)</option>
-          </select>
-          <p class="fine">No single stake goes above 2% of bankroll.</p>
-        </div>
-      </div>
-      <div class="actions">
-        <button type="submit" class="primary">Save</button>
-        <button type="button" class="ghost" id="clear365">Clear my bet365 entries</button>
-        <span id="saved" class="fine" aria-live="polite"></span>
-      </div>
-    </form>
-    <div id="datastate" class="datastate"></div>
-  </section>
-
-  <section id="method" class="panel">
-    <h2>How it works</h2>
-    <div class="method">
-      <div>
-        <h3>Stat projections</h3>
-        <p>Each player starts from his own recent workload and long-run efficiency. That number is then moved by how much the opposing defense allows to his position, measured against what those opponents usually produce, so a defense is not punished for a hard schedule.</p>
-        <p>It is also moved by who is missing. When players are ruled out, the minutes, carries and targets they would have taken go to someone, and the size of that lift is measured from past games where the same share of a team&rsquo;s work was sitting out. NFL figures come from the weekly injury report teams file midweek, so early in the week there is nothing to apply.</p>
-      </div>
-      <div>
-        <h3>Chance to clear a line</h3>
-        <p>A projection is an average, and a betting line sits near the middle outcome. The board turns each projection into a chance using how real results have spread around past projections of the same size.</p>
-      </div>
-      <div>
-        <h3>Typical line</h3>
-        <p>Until a real line is loaded or typed in, leans are measured against the number a matchup-blind projection would set. Books already price in part of the matchup, so the real edge is smaller than the lean shown.</p>
-      </div>
-      <div>
-        <h3>Market fair price</h3>
-        <p>For game lines the board strips each book's margin and blends the books, weighting sharper ones more. With one free line source the fair price is rougher, and best-value shopping needs several books.</p>
-      </div>
-      <div class="full">
-        <h3>How the stats have tested</h3>
-        <div id="backtest"></div>
-      </div>
-      <div class="full">
-        <h3>What it cannot do</h3>
-        <p>These are estimates, and no pick is a sure thing. The projections have been checked against results, not against sportsbook prop lines, so they show which outcomes are likelier, not that betting them makes money. Players ruled out are flagged and kept out of the leans, and their teammates&rsquo; numbers rise to absorb the missing work &mdash; but the lift is spread evenly across everyone in that role, not a read on who specifically takes over, so a true feature back is treated like a committee. A quarterback ruled out raises nobody, since his replacement is another quarterback, and the effect of a backup quarterback on his receivers is not modelled. The team score still does not move when a starter sits. Late scratches, role changes and weather are not in the stats until the next update. A standard &minus;110 bet has to win 52.4% of the time to break even.</p>
-      </div>
-    </div>
-  </section>
+  </details>
 </main>
 
 <footer class="foot">
