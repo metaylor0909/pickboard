@@ -31,6 +31,7 @@ jobs:
         run: python pipeline/build.py
         env:
           ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
+          PROPLINE_API_KEY: ${{ secrets.PROPLINE_API_KEY }}
       - name: Publish data
         run: |
           git config user.name "pickboard-bot"
