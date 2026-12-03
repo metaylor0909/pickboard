@@ -63,7 +63,7 @@ def refresh(sport, key, prev, budget, now, has_game_soon, n_sports_active, want_
     # player props cost one credit per market per game, so only with a healthy balance and only for games in the next day
     if want_props and sport in PROP_MARKETS:
         plast = pd.Timestamp(doc["props_fetched_at"]) if doc.get("props_fetched_at") else None
-        every = pd.Timedelta(hours=float(os.environ.get("ODDS_PROPS_EVERY_H", "6")))
+        every = pd.Timedelta(hours=float(os.environ.get("ODDS_PROPS_EVERY_H", "3")))
         if plast is None or (now - plast) >= every:
             markets = PROP_MARKETS[sport]
             # spend what the month can spare, keeping a reserve for game lines

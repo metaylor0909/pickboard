@@ -334,7 +334,8 @@
         h('span', { class: 'row-sub' }, fmtClock(G.time))),
       h('span', { class: 'row-sub' }, lineText(G) || 'No line yet'),
       topBetLine(G),
-      h('span', { class: 'gc-foot' }, n ? n + (n === 1 ? ' bet' : ' bets') + ' · tap for all' : 'tap for detail'));
+      h('span', { class: 'gc-foot' }, n ? n + (n === 1 ? ' bet' : ' bets') + ' \u00b7 tap for all'
+        : noLines(G) ? 'no prop lines loaded' : 'tap for detail'));
   }
   function statusLine() {
     var p = cur(), doc = st.docs[st.sport], n = slateGames().length;
@@ -364,7 +365,7 @@
       h('p', { class: 'panel-sub' }, all.length ? 'Across every game, strongest first. Every bet is at a line the books actually post.' : null),
       all.length ? h('div', { class: 'bets' }, all.slice(0, 6).map(function (x, i) { return betRow(x.b, i + 1); }))
         : h('p', { class: 'empty-line' }, games.some(noLines)
-          ? 'Posted prop lines have not loaded for tonight. The free Odds API plan covers only a few games a day, so most nights there is nothing to compare against. Open any game and type the bet365 line on a player to get its chance straight away.'
+          ? 'Posted prop lines have not loaded for these games. The free Odds API plan buys only a handful of lines per refresh, so most games have none. Open any game and type the bet365 line on a player to get its chance straight away.'
           : 'Nothing clears the bar tonight. The stats and the market agree, which is the usual case.')));
     return out;
   }
