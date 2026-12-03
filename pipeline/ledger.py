@@ -8,6 +8,8 @@ import json, os
 import numpy as np
 import pandas as pd
 
+from common import pid
+
 BANDS = [(0.50, 0.55), (0.55, 0.60), (0.60, 0.70), (0.70, 1.01)]
 NEEDED = 400          # roughly what it takes to tell a 55% bet from a coin flip
 
@@ -22,7 +24,7 @@ def load(path):
 
 
 def bet_id(sport, game_id, b):
-    return "|".join([sport, str(game_id), str(b["player_id"]), b["stat"], str(b["line"]), b["side"]])
+    return "|".join([sport, str(game_id), pid(b["player_id"]), b["stat"], str(b["line"]), b["side"]])
 
 
 def record(ledger, sport, games, now, per_game=3):
@@ -40,7 +42,7 @@ def record(ledger, sport, games, now, per_game=3):
             ledger.append(dict(id=rid, sport=sport, game_id=str(g["id"]), game=g["away"] + " @ " + g["home"],
                                time=g["time"], date=str(tip.tz_convert("America/New_York").date()),
                                week=g.get("week"), season=g.get("season"),
-                               player_id=b["player_id"], player=b["player"], team=b["team"], opp=b["opp"],
+                               player_id=pid(b["player_id"]), player=b["player"], team=b["team"], opp=b["opp"],
                                stat=b["stat"], label=b["label"], line=b["line"], side=b["side"], books=b.get("books"), ref=b.get("ref"),
                                chance=round(b["chance"], 4), edge=round(b["edge"], 4), proj=round(b["proj"], 2),
                                status="open", actual=None, logged=now.strftime("%Y-%m-%dT%H:%M:%SZ")))
@@ -59,13 +61,13 @@ def settle_nba(ledger, df):
     d["day"] = d.date.dt.date.astype(str)
     idx = {}
     for r in d.itertuples():
-        idx[(str(r.player_id), r.day)] = r
+        idx[(pid(r.player_id), r.day)] = r
     played = set(d.groupby(["game_id"]).groups.keys())
     team_days = set(zip(d.team.astype(str), d.day))
     for rec in ledger:
         if rec["status"] != "open" or rec["sport"] != "nba":
             continue
-        row = idx.get((rec["player_id"], rec["date"]))
+        row = idx.get((pid(rec["player_id"]), rec["date"]))
         if row is None:
             # the game has to have been played before a no-show counts as a scratch
             if (str(rec["team"]), rec["date"]) in team_days:
@@ -87,13 +89,13 @@ def settle_nfl(ledger, df):
         return 0
     idx = {}
     for r in df.itertuples():
-        idx[(str(r.player_id), int(r.season), int(r.week))] = r
+        idx[(pid(r.player_id), int(r.season), int(r.week))] = r
     team_weeks = set(zip(df.team.astype(str), df.season.astype(int), df.week.astype(int)))
     for rec in ledger:
         if rec["status"] != "open" or rec["sport"] != "nfl" or rec.get("week") is None:
             continue
         season = int(rec.get("season") or pd.Timestamp(rec["time"]).year)
-        key = (rec["player_id"], season, int(rec["week"]))
+        key = (pid(rec["player_id"]), season, int(rec["week"]))
         row = idx.get(key)
         if row is None:
             if (str(rec["team"]), season, int(rec["week"])) in team_weeks:
@@ -138,9 +140,28 @@ def summary(ledger):
     return out
 
 
+def migrate(ledger):
+    """Bring entries written before player ids were normalised onto the current keys, so a bet
+    already on the books is not written down a second time under its tidied id."""
+    for r in ledger:
+        clean = pid(r.get("player_id"))
+        if clean != r.get("player_id"):
+            r["player_id"] = clean
+        parts = str(r.get("id", "")).split("|")
+        if len(parts) == 6:
+            parts[2] = pid(parts[2])
+            r["id"] = "|".join(parts)
+    seen, out = set(), []
+    for r in ledger:
+        if r["id"] in seen:
+            continue
+        seen.add(r["id"]); out.append(r)
+    return out
+
+
 def update(path, sport_games, frames, now, keep_days=120):
     """Settle what finished, write down what is coming, and return the scoreboard."""
-    ledger = load(path)
+    ledger = migrate(load(path))
     settled = settle_nba(ledger, frames.get("nba")) + settle_nfl(ledger, frames.get("nfl"))
     added = 0
     for sport, games in sport_games.items():

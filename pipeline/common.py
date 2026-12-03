@@ -21,6 +21,16 @@ def fetch(url, name, max_age_h=6, binary=True):
     return path
 
 
+def pid(v):
+    """A player id as a stable string. Pandas promotes an id column holding gaps to float, so the
+    same player arrives as 1966 from one frame and 1966.0 from another; left alone, the two never
+    join and every settled bet is written off as a scratch."""
+    s = str(v).strip()
+    if s.endswith(".0") and s[:-2].isdigit():
+        return s[:-2]
+    return s
+
+
 def norm_name(s):
     s = re.sub(r"[^a-z ]", "", str(s).lower().replace("-", " "))
     s = re.sub(r"\b(jr|sr|ii|iii|iv|v)\b", "", s)

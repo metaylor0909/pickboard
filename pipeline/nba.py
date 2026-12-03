@@ -4,7 +4,7 @@ import math
 import re
 import numpy as np
 import pandas as pd
-from common import fit_terms, apply_terms, fetch, pick_bets, norm_name, ew_prior, ew_sum_prior, ratio_curves, count_curve, matchup_check, calibration, ridge_ratings, predict_game, clean
+from common import pid, fit_terms, apply_terms, fetch, pick_bets, norm_name, ew_prior, ew_sum_prior, ratio_curves, count_curve, matchup_check, calibration, ridge_ratings, predict_game, clean
 
 REL = "https://github.com/sportsdataverse/sportsdataverse-data/releases/download"
 NAME_FIX = {"LA Clippers": "Los Angeles Clippers"}
@@ -380,7 +380,7 @@ def build_slate(df, sched, sched_prev, weights, curves, season, horizon_days=4, 
                 if stats:
                     hurt = inj.get(norm_name(p.athlete_display_name))
                     status = hurt["status"] if hurt else (None if p.date >= td[-1] else "Missed last game")
-                    players.append(dict(id=str(p.player_id), name=p.athlete_display_name, pos=p.pos, team=team, opp=opp, minutes=float(p.min_now),
+                    players.append(dict(id=pid(p.player_id), name=p.athlete_display_name, pos=p.pos, team=team, opp=opp, minutes=float(p.min_now),
                                         status=status, status_detail=(hurt or {}).get("detail") or None, stats=stats))
             lost = sum(float(p.points_now) for p in cand.itertuples()
                        if OUT_RE.search((inj.get(norm_name(p.athlete_display_name)) or {}).get("status", "") or ""))
