@@ -107,14 +107,23 @@ def refresh(sport, key, prev, budget, now, has_game_soon, n_sports_active, want_
             print(f"propline unavailable for {sport}, falling back to the odds api: {e}")
     if want_props and sport in PROP_MARKETS:
         plast = pd.Timestamp(doc["props_fetched_at"]) if doc.get("props_fetched_at") else None
-        every = pd.Timedelta(hours=float(os.environ.get("ODDS_PROPS_EVERY_H", "3")))
+        # Props are the expensive part: one credit buys one market for one game, so a 15-game slate
+        # costs more than a free-tier day. Spending a little every few hours bought one game at a
+        # time and those games had tipped off before the next run, so the credits bought nothing.
+        # Gather once a day instead and put the whole day's allowance on one slate.
+        every = pd.Timedelta(hours=float(os.environ.get("ODDS_PROPS_EVERY_H", "20")))
         if plast is None or (now - plast) >= every:
             markets = PROP_MARKETS[sport]
-            # spend what the month can spare, keeping a reserve for game lines
-            afford = max(int(budget.per_day(now) / 3), 1)
-            # only games you could still bet: far enough out to act on, close enough to be priced
-            soon = sorted([e for e in events if now + pd.Timedelta(minutes=30) < pd.Timestamp(e["commence_time"]) < now + pd.Timedelta(hours=14)],
+            # spend what the month can spare, keeping a reserve for game lines, and split it between
+            # the sports that want props so the first one through does not take the whole day
+            afford = max(int(budget.per_day(now) / len(PROP_MARKETS)), 1)
+            # only games you could still bet: a line for a game about to tip expires before it is any
+            # use, so leave a couple of hours to act on it
+            soon = sorted([e for e in events if now + pd.Timedelta(hours=2) < pd.Timestamp(e["commence_time"]) < now + pd.Timedelta(hours=14)],
                           key=lambda e: e["commence_time"])
+            # don't spend the day's allowance on a one-game evening and have none left for the slate
+            if len(soon) < min(3, len(events)):
+                soon = []
             # one credit buys one market for one game, so give every game the headline market
             # before giving any game a second one
             assign, left = {}, afford
@@ -139,7 +148,8 @@ def refresh(sport, key, prev, budget, now, has_game_soon, n_sports_active, want_
             # a line for a game already under way is no use, so drop it
             doc["props"] = {k: v for k, v in props.items()
                             if any(e["id"] == k and pd.Timestamp(e["commence_time"]) > now for e in events)}
-            doc["props_fetched_at"] = doc["fetched_at"]
+            if soon:
+                doc["props_fetched_at"] = doc["fetched_at"]
             doc["props_source"] = "the-odds-api"
             doc["props_games"] = len(doc["props"])
     doc["remaining"] = budget.remaining
