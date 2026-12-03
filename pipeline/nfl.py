@@ -276,7 +276,7 @@ def norm_cdf(x):
     return 0.5 * (1 + math.erf(x / math.sqrt(2)))
 
 
-def build_slate(df, g, weights, curves, season, horizon_days=9, now=None, qb_cost=0.0, prop_lines=None):
+def build_slate(df, g, weights, curves, season, horizon_days=9, now=None, qb_cost=0.0, prop_lines=None, calib=None):
     """Projections for every upcoming game in the next few days."""
     now = now or pd.Timestamp.now(tz="America/New_York")
     g = g[(g.season == season)].copy()
@@ -347,7 +347,7 @@ def build_slate(df, g, weights, curves, season, horizon_days=9, now=None, qb_cos
                 missing.append((name_by_id.get(r.player_id, ""), vol))
         return shares, [n for n, _ in sorted(missing, key=lambda x: -x[1])], qb_out, qb_name
 
-    out = []
+    out, seen_all = [], []
     for row in up.itertuples():
         sidelined = {}
         for tm in (row.away_team, row.home_team):
@@ -394,8 +394,9 @@ def build_slate(df, g, weights, curves, season, horizon_days=9, now=None, qb_cos
                     players.append(dict(id=p.player_id, name=p.player_display_name, pos=p.position, team=team, opp=opp,
                                         status=inj.get(p.player_id), stats=stats))
         gkey = (norm_name(TEAMS.get(row.away_team, row.away_team)), norm_name(TEAMS.get(row.home_team, row.home_team)))
-        bets_here, far_here = pick_bets(players, {k: dict(label=v["label"], market=v["market"]) for k, v in STATS.items()},
-                                        weights, curves, FLOORS_BET, MIN_OPP_GAMES, (prop_lines or {}).get(gkey))
+        bets_here, far_here, seen_here = pick_bets(players, {k: dict(label=v["label"], market=v["market"]) for k, v in STATS.items()},
+                                        weights, curves, FLOORS_BET, MIN_OPP_GAMES, (prop_lines or {}).get(gkey), calib=calib)
+        seen_all += seen_here
         out.append(dict(id=row.game_id, time=row.kick.tz_convert("UTC").strftime("%Y-%m-%dT%H:%M:%SZ"), week=int(row.week), season=int(season),
                         away=TEAMS.get(row.away_team, row.away_team), home=TEAMS.get(row.home_team, row.home_team),
                         away_abbr=row.away_team, home_abbr=row.home_team,
@@ -406,10 +407,10 @@ def build_slate(df, g, weights, curves, season, horizon_days=9, now=None, qb_cos
                         bets=bets_here, far_from_market=far_here,
                         sidelined={t: {k: v for k, v in d.items() if k != "shares"} for t, d in sidelined.items()}))
     defense = [dict(team=k[0], pos=k[1], stat=k[2], factor=v[0], games=v[1], rank=ranks.get(k)) for k, v in fac.items() if k[1] in STATS[k[2]]["pos"]]
-    return out, defense, bool(out_by_team)
+    return out, defense, bool(out_by_team), seen_all
 
 
-def run(season, verbose=True, prop_lines=None):
+def run(season, verbose=True, prop_lines=None, calib=None):
     seasons = [season - 3, season - 2, season - 1, season]
     df = add_absence(add_baselines(load(seasons)), seasons)
     df = add_matchup(df, seasons)
@@ -420,16 +421,17 @@ def run(season, verbose=True, prop_lines=None):
     team_abs = {(sn, int(wk), tm): (sh, qb) for sn, wk, tm, sh, qb in
                 zip(df.season, df.week, df.team, df.team_absent, df.qb_out)}
     gm = game_model_backtest(g, [season - 2, season - 1], team_abs)
-    slate, defense, has_inj = build_slate(df, g, weights_live, curves_live, season, qb_cost=gm["qb_out_cost"], prop_lines=prop_lines)
+    slate, defense, has_inj, seen = build_slate(df, g, weights_live, curves_live, season, qb_cost=gm["qb_out_cost"], prop_lines=prop_lines, calib=calib)
     meta = {k: dict(label=v["label"], market=v["market"], integer=True) for k, v in STATS.items()}
-    return df, clean(dict(sport="nfl", season=season, stats=meta, weights=weights_live, curves=curves_live, games=slate, defense=defense, injury_report=has_inj,
+    doc = clean(dict(sport="nfl", season=season, stats=meta, weights=weights_live, curves=curves_live, games=slate, defense=defense, injury_report=has_inj, calibration=calib or {},
                       backtest=dict(props=report, test_season=season - 1, train_season=season - 2, games=gm),
                       through_week=int(df[df.season == season].week.max()) if (df.season == season).any() else None))
+    return df, doc, seen
 
 
 if __name__ == "__main__":
     import json, sys
-    _, out = run(int(sys.argv[1]) if len(sys.argv) > 1 else 2026)
+    _, out, _seen = run(int(sys.argv[1]) if len(sys.argv) > 1 else 2026)
     bt = out["backtest"]
     for k, v in bt["props"].items():
         sr = v['short_rotation']

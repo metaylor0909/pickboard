@@ -668,6 +668,24 @@
       })));
     }
   }
+  function renderCalibration() {
+    var box = $('calib');
+    if (!box) return;
+    box.textContent = '';
+    var any = false;
+    ['nfl', 'nba'].forEach(function (sp) {
+      var c = st.docs[sp] && st.docs[sp].calibration;
+      if (!c || !Object.keys(c).length) return;
+      any = true;
+      var k0 = Object.keys(c)[0], n = c[k0].n || 0, off = c[k0].offset || 0, app = c[k0].applied || 0;
+      append(box, h('p', { class: 'fine' }, SPORTS[sp] + ': against posted lines this model has read ' +
+        Math.abs(off * 100).toFixed(1) + ' points ' + (off < 0 ? 'lower' : 'higher') + ' than the books, across ' + n +
+        ' comparisons. ' + (Math.abs(app) < Math.abs(off) * 0.99
+          ? Math.abs(app * 100).toFixed(1) + ' points of that is currently removed, rising to the full figure as more lines are compared.'
+          : 'That gap is removed before anything is called an edge.')));
+    });
+    if (!any) append(box, h('p', { class: 'fine' }, 'No posted lines have been compared yet, so no correction is being applied.'));
+  }
   function renderDataState() {
     var box = $('datastate');
     if (!box) return;
@@ -704,7 +722,7 @@
     var G = currentGame();
     if (st.loading) append(view, h('p', { class: 'empty-line' }, 'Loading…'));
     else append(view, G ? renderGame(G) : st.search ? renderSearch() : renderSlate());
-    renderBacktest(); renderRecord(); renderDataState();
+    renderBacktest(); renderRecord(); renderCalibration(); renderDataState();
   }
 
   function init() {

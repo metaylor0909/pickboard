@@ -88,6 +88,11 @@
           <p>From opponent-adjusted scoring. An NFL team is docked points when its starting quarterback is ruled out, which is what that cost teams in past games. No NBA adjustment is applied, because teams missing a big share of their usual scoring did not score measurably worse against this rating &mdash; a limit of the measure rather than proof it does not matter. The score is shown next to what the betting line implies, and where they disagree the line is the better guide: this model has never beaten a closing spread, so it is context only, not a reason to bet a side or total.</p>
         </div>
         <div class="full">
+          <h3>Correcting against the books</h3>
+          <div id="calib"></div>
+          <p>Left alone this model reads lower than the sportsbooks on every stat, which showed up as a list of bets that were all unders. A standing gap like that is the model&rsquo;s own bias, not an edge, so it is measured against posted lines and subtracted before any bet is chosen. It is worth being blunt about what that implies: once a correction this size is needed, most of what remains is noise, and a real edge against a market with eight books in it is rare.</p>
+        </div>
+        <div class="full">
           <h3>Its record on these bets</h3>
           <div id="record"></div>
           <p>Every bet shown here is written down before the game and graded against the box score afterwards. A bet is voided if the player does not appear. This is a check on the model, not a trainer for it: the projections are fitted on tens of thousands of past games, so a few hundred graded bets cannot retrain them. What the record can do is show whether the stated chances hold up, and that is worth acting on once there are enough of them.</p>

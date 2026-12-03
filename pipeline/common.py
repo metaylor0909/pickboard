@@ -95,11 +95,12 @@ def mid_line(curves, proj):
 
 
 def pick_bets(players, stats_meta, weights, curves, floors, min_opp_games, lines=None,
-              min_edge=0.04, max_edge=0.12, cap_per_player=2):
+              min_edge=0.04, max_edge=0.12, cap_per_player=2, calib=None):
     """The bets this model claims, always at the line the books actually post. Without a posted
     line there is no bet: comparing a projection with a line nobody offers proves nothing."""
     lines = lines or {}
-    out, out_far = [], []
+    calib = calib or {}
+    out, out_far, seen = [], [], []
     for pl in players:
         if re.search(r"\bout\b|doubtful|missed", str(pl.get("status") or ""), re.I):
             continue
@@ -113,8 +114,15 @@ def pick_bets(players, stats_meta, weights, curves, floors, min_opp_games, lines
                 continue
             cv = curves[key]
             line = posted["point"]
-            p_over_model = p_over(cv, x["proj"], line)
+            raw = p_over(cv, x["proj"], line)
             mkt_over = posted["p_over"]
+            seen.append((key, raw, mkt_over))
+            # this model reads low against the books on every stat; that standing gap is its own
+            # bias, so it is removed before anything is called an edge
+            c = calib.get(key) or {}
+            # trust the correction in proportion to how much of it has been measured
+            shrink = min(1.0, float(c.get("n", 0)) / 15.0)
+            p_over_model = min(max(raw - c.get("offset", 0.0) * shrink, 0.01), 0.99)
             over = p_over_model >= mkt_over
             chance = p_over_model if over else 1 - p_over_model
             ref = mkt_over if over else 1 - mkt_over
@@ -132,7 +140,45 @@ def pick_bets(players, stats_meta, weights, curves, floors, min_opp_games, lines
                             stat=key, label=stats_meta[key]["label"], line=line, side="over" if over else "under",
                             chance=chance, ref=ref, edge=edge, proj=x["proj"], books=posted["books"],
                             usual=x["base"] * weights[key]["a"]))
-    return sorted(out, key=lambda b: -b["edge"]), out_far
+    return sorted(out, key=lambda b: -b["edge"]), out_far, seen
+
+
+def market_offset(seen, stored=None, halflife_runs=6.0, min_n=12):
+    """How far this model's chances sit from the books', per stat, smoothed across runs."""
+    import statistics
+    stored = dict(stored or {})
+    by = {}
+    for stat, raw, mkt in seen:
+        by.setdefault(stat, []).append(raw - mkt)
+    pooled = [d for v in by.values() for d in v]
+    pooled_med = statistics.median(pooled) if len(pooled) >= min_n else None
+    out = {}
+    for stat in set(list(by) + list(stored)):
+        obs = by.get(stat, [])
+        now = statistics.median(obs) if len(obs) >= min_n else pooled_med
+        prev = stored.get(stat, {})
+        if now is None:
+            out[stat] = prev
+            continue
+        w = 1 - 0.5 ** (1 / halflife_runs)
+        off = prev.get("offset", now) * (1 - w) + now * w if prev else now
+        n = int(prev.get("n", 0)) + len(obs)
+        out[stat] = dict(offset=round(float(off), 4), last=round(float(now), 4), n=n,
+                         applied=round(float(off * min(1.0, n / 15.0)), 4))
+    return {k: v for k, v in out.items() if v}
+
+
+def repick(doc, lines_by_game, calib, floors, min_opp_games):
+    """Redo the bet selection on an already-built slate. Cheap: the projections are done,
+    only the line comparison changes."""
+    meta = {k: dict(label=v["label"], market=v["market"]) for k, v in doc["stats"].items()}
+    for g in doc["games"]:
+        key = (norm_name(g["away"]), norm_name(g["home"]))
+        bets, far, _ = pick_bets(g.get("players") or [], meta, doc["weights"], doc["curves"],
+                                 floors, min_opp_games, (lines_by_game or {}).get(key), calib=calib)
+        g["bets"], g["far_from_market"] = clean(bets), clean(far)
+    doc["calibration"] = calib or {}
+    return doc
 
 
 def calibration(curves, proj, actual, mults=(0.6, 0.8, 1.0, 1.25, 1.6)):

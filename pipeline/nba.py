@@ -241,7 +241,7 @@ def team_share_lookup(df, season):
     return {k: (float(v.absent_share), float(v.absent_points)) for k, v in g.iterrows()}
 
 
-def build_slate(df, sched, sched_prev, weights, curves, season, horizon_days=4, now=None, absence_cost=0.0, prop_lines=None):
+def build_slate(df, sched, sched_prev, weights, curves, season, horizon_days=4, now=None, absence_cost=0.0, prop_lines=None, calib=None):
     now = now or pd.Timestamp.now(tz="UTC")
     sched = sched.copy(); sched["tip"] = pd.to_datetime(sched.date, utc=True)
     done = sched[sched.status_type_completed]
@@ -272,7 +272,7 @@ def build_slate(df, sched, sched_prev, weights, curves, season, horizon_days=4, 
     inj = injuries()
     OUT_RE = re.compile(r"\bout\b|doubtful", re.I)
 
-    out, team_out = [], {}
+    out, team_out, seen_all = [], {}, []
     for row in up.itertuples():
         team_out = {}
         home, away = row.home_display_name, row.away_display_name
@@ -316,8 +316,9 @@ def build_slate(df, sched, sched_prev, weights, curves, season, horizon_days=4, 
             team_out[team] = dict(share=absent_share, points_out=round(lost, 1),
                                   players=[n for n, _ in sorted(sidelined, key=lambda x: -x[1])])
         gkey = (norm_name(NAME_FIX.get(away, away)), norm_name(NAME_FIX.get(home, home)))
-        bets_here, far_here = pick_bets(players, {k: dict(label=v["label"], market=v["market"]) for k, v in STATS.items()},
-                                        weights, curves, FLOORS_BET, MIN_OPP_GAMES, (prop_lines or {}).get(gkey))
+        bets_here, far_here, seen_here = pick_bets(players, {k: dict(label=v["label"], market=v["market"]) for k, v in STATS.items()},
+                                        weights, curves, FLOORS_BET, MIN_OPP_GAMES, (prop_lines or {}).get(gkey), calib=calib)
+        seen_all += seen_here
         if pg:
             hs = team_out.get(row.home_abbreviation, {}).get("points_out", 0.0)
             as_ = team_out.get(row.away_abbreviation, {}).get("points_out", 0.0)
@@ -329,10 +330,10 @@ def build_slate(df, sched, sched_prev, weights, curves, season, horizon_days=4, 
                         bets=bets_here, far_from_market=far_here,
                         sidelined=team_out))
     defense = [dict(team=k[0], pos=k[1], stat=k[2], factor=v[0], games=v[1], rank=ranks.get(k)) for k, v in fac.items()]
-    return out, defense, len(inj)
+    return out, defense, len(inj), seen_all
 
 
-def run(season, prop_lines=None):
+def run(season, prop_lines=None, calib=None):
     seasons = [season - 3, season - 2, season - 1, season]
     df = add_baselines(load(seasons))
     df["absent_share"], df["absent_points"] = add_absence(df)
@@ -341,16 +342,17 @@ def run(season, prop_lines=None):
     weights_live, curves_live, _ = fit(df, [season - 2, season - 1], [])
     sched, sched_prev, sched_pp = schedule(season), schedule(season - 1), schedule(season - 2)
     gm = game_backtest(sched_pp, sched_prev, team_share_lookup(df, season - 1))
-    slate, defense, n_inj = build_slate(df, sched, sched_prev, weights_live, curves_live, season, absence_cost=gm["absence_cost_per_share"], prop_lines=prop_lines)
+    slate, defense, n_inj, seen = build_slate(df, sched, sched_prev, weights_live, curves_live, season, absence_cost=gm["absence_cost_per_share"], prop_lines=prop_lines, calib=calib)
     meta = {k: dict(label=v["label"], market=v["market"], integer=True) for k, v in STATS.items()}
-    return df, clean(dict(sport="nba", season=season, stats=meta, weights=weights_live, curves=curves_live, games=slate, defense=defense,
+    doc = clean(dict(sport="nba", season=season, stats=meta, weights=weights_live, curves=curves_live, games=slate, defense=defense,
                       backtest=dict(props=report, test_season=season - 1, train_season=season - 2, games=gm),
-                      injury_report=n_inj > 0, through_date=str(df[df.season == season].date.max().date())))
+                      injury_report=n_inj > 0, calibration=calib or {}, through_date=str(df[df.season == season].date.max().date())))
+    return df, doc, seen
 
 
 if __name__ == "__main__":
     import json, sys
-    _, out = run(int(sys.argv[1]) if len(sys.argv) > 1 else 2027)
+    _, out, _seen = run(int(sys.argv[1]) if len(sys.argv) > 1 else 2027)
     for k, v in out["backtest"]["props"].items():
         sr = v["short_rotation"]
         print(f"{k:9s} n={v['n']:6d} a={v['scale']} w={v['weight']} b={v['absence']}  MAE model {v['mae_model']:.3f} | no absence {v['mae_no_absence']:.3f} | no matchup {v['mae_no_matchup']:.3f} | season avg {v['mae_season_avg']:.3f}")

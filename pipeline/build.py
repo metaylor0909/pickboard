@@ -3,7 +3,7 @@ import json, os, sys, traceback
 import pandas as pd
 sys.path.insert(0, os.path.dirname(__file__))
 import ledger, nfl, nba, odds
-from common import write_json, clean
+from common import write_json, clean, repick, market_offset as common_market_offset
 
 OUT = os.environ.get("PB_OUT", os.path.join(os.path.dirname(__file__), "..", "data"))
 
@@ -44,6 +44,7 @@ def main():
         if doc:
             write_json(os.path.join(OUT, f"odds_{sport}.json"), clean(doc))
             meta["sports"].setdefault(sport, {}).update(odds_source=doc.get("source"), odds_at=doc.get("fetched_at"), odds_events=len(doc.get("events", [])))
+    calib = read("calibration.json") or {}
     lines = {}
     for sport in ("nfl", "nba"):
         try:
@@ -56,7 +57,13 @@ def main():
     docs, frames = {}, {}
     for sport, fn, season in (("nfl", nfl.run, nfl_season), ("nba", nba.run, nba_season)):
         try:
-            frames[sport], docs[sport] = fn(season, prop_lines=lines.get(sport))
+            frames[sport], docs[sport], seen = fn(season, prop_lines=lines.get(sport), calib=calib.get(sport))
+            # learn how far this model sits from the books, then redo the picks without that gap
+            new_calib = common_market_offset(seen, calib.get(sport))
+            if new_calib:
+                calib[sport] = new_calib
+                mod = nfl if sport == "nfl" else nba
+                repick(docs[sport], lines.get(sport), new_calib, mod.FLOORS_BET, mod.MIN_OPP_GAMES)
             write_json(os.path.join(OUT, f"{sport}.json"), docs[sport])
             meta["sports"].setdefault(sport, {}).update(ok=True, games=len(docs[sport]["games"]),
                                                         bets=sum(len(g.get("bets") or []) for g in docs[sport]["games"]))
@@ -76,6 +83,8 @@ def main():
         traceback.print_exc()
         meta["ledger"] = dict(error=str(e)[:200])
 
+    write_json(os.path.join(OUT, "calibration.json"), clean(calib))
+    meta["calibration"] = {sp: {k: v.get("offset") for k, v in (c or {}).items()} for sp, c in calib.items()}
     write_json(os.path.join(OUT, "odds_state.json"), dict(remaining=budget.remaining))
     meta["credits_remaining"] = budget.remaining
     write_json(os.path.join(OUT, "meta.json"), clean(meta))
