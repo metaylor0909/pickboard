@@ -115,7 +115,7 @@ def summary(ledger):
     out = dict(logged=len(ledger), open=sum(1 for r in ledger if r["status"] == "open"),
                void=sum(1 for r in ledger if r["status"] == "void"), settled=len(done), needed=NEEDED)
     if not done:
-        out["bands"], out["by_sport"], out["recent"] = [], [], []
+        out["bands"], out["by_sport"], out["recent"], out["by_day"] = [], [], [], []
         return out
     p = np.array([r["chance"] for r in done])
     hit = np.array([1.0 if r["status"] == "hit" else 0.0 for r in done])
@@ -134,9 +134,19 @@ def summary(ledger):
         m = np.array([r["sport"] == sp for r in done])
         if m.any():
             out["by_sport"].append(dict(sport=sp, n=int(m.sum()), predicted=round(float(p[m].mean()), 4), actual=round(float(hit[m].mean()), 4)))
+    # a night at a time, because "how did last night go" is the question actually being asked
+    by_day = {}
+    for r in done:
+        d = by_day.setdefault(r["date"], {"date": r["date"], "n": 0, "hit": 0, "predicted": 0.0})
+        d["n"] += 1
+        d["hit"] += 1 if r["status"] == "hit" else 0
+        d["predicted"] += r["chance"]
+    out["by_day"] = [dict(date=d["date"], n=d["n"], hit=d["hit"],
+                          predicted=round(d["predicted"] / d["n"], 4), actual=round(d["hit"] / d["n"], 4))
+                     for d in sorted(by_day.values(), key=lambda x: x["date"], reverse=True)[:14]]
     out["recent"] = [dict(date=r["date"], sport=r["sport"], player=r["player"], label=r["label"], line=r["line"],
                           side=r["side"], chance=r["chance"], actual=r["actual"], status=r["status"])
-                     for r in sorted(done, key=lambda r: r["time"], reverse=True)[:12]]
+                     for r in sorted(done, key=lambda r: r["time"], reverse=True)[:40]]
     return out
 
 

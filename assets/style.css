@@ -574,3 +574,8 @@ h2.sec .n {
 
 .progress { display: block; height: 6px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
 .progress span { display: block; height: 100%; background: var(--brand); border-radius: 999px; }
+
+h3.subsec {
+  margin: 16px 0 4px; font-size: 11px; font-weight: 700;
+  letter-spacing: .07em; text-transform: uppercase; color: var(--faint);
+}

@@ -740,7 +740,18 @@
             h('td', { class: 'num' }, String(b.n)), h('td', { class: 'num' }, fmtPct(b.predicted)), h('td', { class: 'num' }, fmtPct(b.actual)));
         })))));
     }
+    if ((rc.by_day || []).length) {
+      append(box, h('h3', { class: 'subsec' }, 'By night'));
+      append(box, h('div', { class: 'rows' }, rc.by_day.map(function (d) {
+        return h('div', { class: 'recrow' },
+          h('span', { class: 'row-main' }, h('span', { class: 'row-title' }, fmtDay(d.date)),
+            h('span', { class: 'row-sub' }, 'said ' + fmtPct(d.predicted))),
+          h('span', { class: 'num' }, d.hit + ' of ' + d.n),
+          h('span', { class: 'tag ' + (d.actual >= d.predicted ? 'good' : 'warn') }, fmtPct(d.actual)));
+      })));
+    }
     if ((rc.recent || []).length) {
+      append(box, h('h3', { class: 'subsec' }, 'Every graded pick'));
       append(box, h('div', { class: 'rows' }, rc.recent.map(function (r) {
         return h('div', { class: 'recrow' },
           h('span', { class: 'row-main' }, h('span', { class: 'row-title' }, r.player + ' ' + r.side + ' ' + r.line + ' ' + r.label),
