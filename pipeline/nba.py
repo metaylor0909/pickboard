@@ -4,7 +4,7 @@ import math
 import re
 import numpy as np
 import pandas as pd
-from common import fetch, pick_bets, norm_name, ew_prior, ew_sum_prior, ratio_curves, count_curve, matchup_check, calibration, ridge_ratings, predict_game, clean
+from common import fit_terms, apply_terms, fetch, pick_bets, norm_name, ew_prior, ew_sum_prior, ratio_curves, count_curve, matchup_check, calibration, ridge_ratings, predict_game, clean
 
 REL = "https://github.com/sportsdataverse/sportsdataverse-data/releases/download"
 NAME_FIX = {"LA Clippers": "Los Angeles Clippers"}
@@ -101,11 +101,35 @@ def defense_factors(d):
     return out
 
 
+OWN_SHARE_MID = 0.15          # a rotation player's typical share of his team's scoring
+
+
+def add_context(df):
+    """Days of rest before each game, and how fast the opponent's games have been running."""
+    g = df[["season", "team", "opp", "date"]].drop_duplicates().sort_values(["season", "team", "date"])
+    g["rest"] = g.groupby(["season", "team"]).date.diff().dt.days
+    rest = {(r.season, r.team, r.date): r.rest for r in g.itertuples()}
+    df["b2b"] = [1.0 if rest.get((s, t, d)) == 1 else 0.0 for s, t, d in zip(df.season, df.team, df.date)]
+    # pace: the opponent's average game total before this date, against the league average
+    tp = df.groupby(["season", "game_id", "team", "date"], as_index=False).points.sum()
+    tot = tp.groupby(["season", "game_id"]).points.transform("sum")
+    tp["game_total"] = tot
+    tp = tp.sort_values("date")
+    tp["prior"] = tp.groupby(["season", "team"]).game_total.transform(lambda x: x.shift().expanding().mean())
+    league = tp.groupby("season").game_total.transform("mean")
+    tp["pace"] = (tp["prior"] / league).fillna(1.0)
+    look = {(r.season, r.team, r.date): r.pace for r in tp.itertuples()}
+    df["opp_pace"] = [float(look.get((s, o, d), 1.0)) for s, o, d in zip(df.season, df.opp, df.date)]
+    df["opp_pace"] = df.opp_pace.clip(0.9, 1.1).fillna(1.0)
+    return df
+
+
 def add_absence(df):
     """For each player-game: how much of the team's usual rotation was missing, both as a share of
     240 minutes and as the points those missing players normally score. Earlier games only."""
     share = pd.Series(0.0, index=df.index)
     pts = pd.Series(0.0, index=df.index)
+    own = {k: pd.Series(float("nan"), index=df.index) for k in STATS}
     for (_, _), g in df.groupby(["season", "team"], sort=False):
         g = g.sort_values("date")
         dates = list(dict.fromkeys(g.date.tolist()))
@@ -120,7 +144,11 @@ def add_absence(df):
             gone = ~mins.index.isin(set(today.player_id))
             share.loc[today.index] = float(mins[gone].sum()) / 240.0
             pts.loc[today.index] = float(scoring[gone].sum())
-    return share.clip(0, 0.5), pts.clip(0, 80)
+            for st_name in STATS:
+                tot = float(rot[f"{st_name}_base"].last().sum())
+                if tot > 0:
+                    own[st_name].loc[today.index] = (today[f"{st_name}_base"] / tot).clip(0, 0.45).values
+    return share.clip(0, 0.5), pts.clip(0, 80), {k: v.fillna(OWN_SHARE_MID) for k, v in own.items()}
 
 
 def add_matchup(df, seasons, step_days=3):
@@ -158,19 +186,32 @@ def eligible(df, name):
     return df[(df.n_prior >= 5) & (df.min_proj >= MIN_FLOOR) & (df[f"{name}_base"] >= STATS[name]["floor"])]
 
 
+def terms_of(d, name):
+    """The adjustments a projection carries, beyond the player's own baseline."""
+    return {"w": (d[f"{name}_def"] - 1).values,
+            "b": d["absent_share"].values,
+            "c": (d["absent_share"] * (d[f"{name}_own"] - OWN_SHARE_MID)).values,
+            "b2b": d["b2b"].values,
+            "pace": (d["opp_pace"] - 1).values}
+
+
 def fit(df, train, test):
     weights, curves, report = {}, {}, {}
     for name, s in STATS.items():
         e = eligible(df, name)
         tr, te = e[e.season.isin(train)], e[e.season.isin(test)]
-        a, w, b = fit_scale(tr[f"{name}_base"].values, tr[f"{name}_def"].values, tr[s["col"]].values, tr["absent_share"].values)
-        weights[name] = dict(a=a, w=w, b=b)
-        ptr = tr[f"{name}_base"] * (a + w * (tr[f"{name}_def"] - 1) + b * tr["absent_share"])
+        W = fit_terms(tr[f"{name}_base"].values, tr[s["col"]].values, terms_of(tr, name),
+                      clamp=dict(w=(0.0, 1.5), b=(0.0, 2.0), c=(-6.0, 6.0), b2b=(-0.3, 0.1), pace=(-2.0, 4.0)))
+        weights[name] = W
+        a, w, b = W["a"], W["w"], W["b"]
+        ptr = pd.Series(apply_terms(tr[f"{name}_base"].values, W, terms_of(tr, name)), index=tr.index)
         curves[name] = count_curve(ptr, tr[s["col"]]) if s.get("count") else ratio_curves(ptr, tr[s["col"]])
         if te.empty:
             continue
-        proj = te[f"{name}_base"] * (a + w * (te[f"{name}_def"] - 1) + b * te["absent_share"])
-        proj_noabs = te[f"{name}_base"] * (a + w * (te[f"{name}_def"] - 1))
+        proj = pd.Series(apply_terms(te[f"{name}_base"].values, W, terms_of(te, name)), index=te.index)
+        base_only = {k: v for k, v in W.items() if k in ("a", "w")}
+        proj_noabs = pd.Series(apply_terms(te[f"{name}_base"].values, base_only,
+                                           {"w": (te[f"{name}_def"] - 1).values}), index=te.index)
         savg = te.groupby(["player_id", "season"])[s["col"]].transform(lambda x: x.shift().expanding().mean())
         ok = savg.notna()
         rel = te[s["col"]] / te[f"{name}_base"]
@@ -179,7 +220,7 @@ def fit(df, train, test):
         cal = calibration(curves[name], proj.values, te[s["col"]].values)
         mc = matchup_check(curves[name], (te[f"{name}_base"] * a).values, proj.values, te[f"{name}_def"].values, te[s["col"]].values)
         short_team = te["absent_share"] >= 0.12
-        report[name] = dict(label=s["label"], n=int(len(te)), weight=w, scale=a, absence=b,
+        report[name] = dict(label=s["label"], n=int(len(te)), weight=w, scale=a, absence=b, terms=W,
                             mae_no_absence=float((te[s["col"]] - proj_noabs).abs().mean()),
                             short_rotation=dict(n=int(short_team.sum()),
                                                 actual_vs_base=float((te[s["col"]][short_team] / te[f"{name}_base"][short_team]).mean()),
@@ -251,6 +292,14 @@ def build_slate(df, sched, sched_prev, weights, curves, season, horizon_days=4, 
 
     cur = df[df.season == season]
     fac = defense_factors(cur)
+    # pace and rest for games still to come
+    tp = cur.groupby(["game_id", "team", "date"], as_index=False).points.sum()
+    tot = tp.groupby("game_id").points.transform("sum")
+    tp["game_total"] = tot
+    league_tot = float(tp.game_total.mean()) or 1.0
+    team_pace = {t: min(max(float(v) / league_tot, 0.9), 1.1) for t, v in tp.groupby("team").game_total.mean().items()}
+    # each player's share of his team's rotation baseline, per stat
+
     ranks = {}
     for name in STATS:
         for pos in "GFC":
@@ -272,7 +321,7 @@ def build_slate(df, sched, sched_prev, weights, curves, season, horizon_days=4, 
     inj = injuries()
     OUT_RE = re.compile(r"\bout\b|doubtful", re.I)
 
-    out, team_out, seen_all = [], {}, []
+    out, team_out, seen_all, own_share = [], {}, [], {}
     for row in up.itertuples():
         team_out = {}
         home, away = row.home_display_name, row.away_display_name
@@ -303,14 +352,26 @@ def build_slate(df, sched, sched_prev, weights, curves, season, horizon_days=4, 
                     W = weights[name]
                     mine = OUT_RE.search((inj.get(norm_name(p.athlete_display_name)) or {}).get("status", "") or "")
                     share = 0.0 if mine else absent_share      # a player who is out gets no lift from others being out
-                    stats[name] = dict(proj=base * (W["a"] + W["w"] * (f - 1) + W.get("b", 0.0) * share),
+                    own = own_share.get((team, name), {}).get(p.player_id, OWN_SHARE_MID)
+                    terms = {"w": f - 1, "b": share, "c": share * (own - OWN_SHARE_MID),
+                             "b2b": b2b, "pace": team_pace.get(opp, 1.0) - 1.0}
+                    proj = base * (W["a"] + sum(W.get(k, 0.0) * v for k, v in terms.items()))
+                    stats[name] = dict(proj=proj,
                                        base=base, opp_factor=f, absent_share=share, absent_lift=W.get("b", 0.0) * share,
+                                       pace=team_pace.get(opp, 1.0), b2b=bool(b2b),
                                        opp_rank=ranks.get((opp, p.pos, name)), opp_games=n, last5=hist[-5:], avg=float(np.mean(hist)), median=float(np.median(hist)))
                 if stats:
                     hurt = inj.get(norm_name(p.athlete_display_name))
                     status = hurt["status"] if hurt else (None if p.date >= td[-1] else "Missed last game")
                     players.append(dict(id=str(p.player_id), name=p.athlete_display_name, pos=p.pos, team=team, opp=opp, minutes=float(p.min_now),
                                         status=status, status_detail=(hurt or {}).get("detail") or None, stats=stats))
+            td_all = team_dates.get(team, [])
+            b2b = 1.0 if (len(td_all) and (row.tip.tz_convert("UTC").normalize() - pd.Timestamp(td_all[-1]).tz_localize("UTC").normalize()).days <= 1) else 0.0
+            for nm in STATS:
+                tot_base = float(sum(getattr(p, f"{nm}_now", 0.0) or 0.0 for p in cand.itertuples()))
+                if tot_base > 0:
+                    own_share[(team, nm)] = {p.player_id: min(max(float(getattr(p, f"{nm}_now", 0.0) or 0.0) / tot_base, 0.0), 0.45)
+                                             for p in cand.itertuples()}
             lost = sum(float(p.points_now) for p in cand.itertuples()
                        if OUT_RE.search((inj.get(norm_name(p.athlete_display_name)) or {}).get("status", "") or ""))
             team_out[team] = dict(share=absent_share, points_out=round(lost, 1),
@@ -336,7 +397,10 @@ def build_slate(df, sched, sched_prev, weights, curves, season, horizon_days=4, 
 def run(season, prop_lines=None, calib=None):
     seasons = [season - 3, season - 2, season - 1, season]
     df = add_baselines(load(seasons))
-    df["absent_share"], df["absent_points"] = add_absence(df)
+    df["absent_share"], df["absent_points"], _own = add_absence(df)
+    for _k, _v in _own.items():
+        df[f"{_k}_own"] = _v
+    df = add_context(df)
     df = add_matchup(df, seasons)
     weights, curves, report = fit(df, [season - 2], [season - 1])
     weights_live, curves_live, _ = fit(df, [season - 2, season - 1], [])

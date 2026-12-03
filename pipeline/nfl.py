@@ -2,7 +2,7 @@
 import math
 import numpy as np
 import pandas as pd
-from common import fetch, norm_name, pick_bets, ew_prior, ew_sum_prior, ratio_curves, count_curve, matchup_check, p_over, calibration, ridge_ratings, predict_game, clean
+from common import fetch, norm_name, pick_bets, fit_terms, apply_terms, ew_prior, ew_sum_prior, ratio_curves, count_curve, matchup_check, p_over, calibration, ridge_ratings, predict_game, clean
 
 REL = "https://github.com/nflverse/nflverse-data/releases/download"
 TEAMS = {"ARI": "Arizona Cardinals", "ATL": "Atlanta Falcons", "BAL": "Baltimore Ravens", "BUF": "Buffalo Bills", "CAR": "Carolina Panthers",
@@ -178,12 +178,41 @@ def add_absence(df, seasons):
                 best = max(best, float(h[1][k - 1]))
         qb_out[(season, week, team)] = 1.0 if best >= 15 else 0.0   # 15+ pass attempts a game = a starter
     df["team_absent"] = [shares.get((sn, wk, tm, "targets"), 0.0) for sn, wk, tm in zip(df.season, df.week, df.team)]
+    # days of rest, from the schedule: a short week is under 7
+    try:
+        g = pd.read_csv(fetch(f"{REL}/schedules/games.csv", "nfl_games.csv", 3), low_memory=False)
+        rest = {}
+        for r in g.itertuples():
+            rest[(int(r.season), int(r.week), r.home_team)] = r.home_rest
+            rest[(int(r.season), int(r.week), r.away_team)] = r.away_rest
+        df["short_week"] = [1.0 if (rest.get((s, w, t)) or 7) < 7 else 0.0 for s, w, t in zip(df.season, df.week, df.team)]
+        df["long_rest"] = [1.0 if (rest.get((s, w, t)) or 7) > 9 else 0.0 for s, w, t in zip(df.season, df.week, df.team)]
+    except Exception as e:
+        print("rest unavailable:", e)
+        df["short_week"] = 0.0
+        df["long_rest"] = 0.0
     df["qb_out"] = [qb_out.get((sn, wk, tm), 0.0) for sn, wk, tm in zip(df.season, df.week, df.team)]
+    denom_v = denom
     for name, pool in POOL.items():
+        col = {"targets": "rec_yds_vol", "carries": "rush_yds_vol"}[pool]
+        df[f"{name}_own"] = (df[col].fillna(0.0) / denom_v[pool]).clip(0, 0.6)
         vals = [shares.get((sn, wk, tm, pool), 0.0) for sn, wk, tm in zip(df.season, df.week, df.team)]
         in_pool = df.position.isin(POOL_POS[pool]) | (name == "pass_yds")
         df[f"{name}_absent"] = np.where(in_pool, vals, 0.0)
     return df
+
+
+OWN_SHARE_MID = {"targets": 0.14, "carries": 0.3}
+
+
+def terms_of(d, name):
+    mid = OWN_SHARE_MID[POOL[name]]
+    return {"w": (d[f"{name}_def"] - 1).values,
+            "b": d[f"{name}_absent"].values,
+            # a role-size interaction was fitted here and left out on purpose: its coefficients
+            # ran into their limits on every stat, which is an unstable fit, not a finding
+            "short": d["short_week"].values,
+            "rested": d["long_rest"].values}
 
 
 def eligible(df, name):
@@ -197,12 +226,15 @@ def fit(df, train_seasons, test_seasons):
     for name, s in STATS.items():
         e = eligible(df, name)
         tr, te = e[e.season.isin(train_seasons)], e[e.season.isin(test_seasons)]
-        a, w, b = fit_scale(tr[f"{name}_base"].values, tr[f"{name}_def"].values, tr[s["val"]].values, tr[f"{name}_absent"].values)
-        weights[name] = dict(a=a, w=w, b=b)
-        proj_tr = tr[f"{name}_base"] * (a + w * (tr[f"{name}_def"] - 1) + b * tr[f"{name}_absent"])
+        W = fit_terms(tr[f"{name}_base"].values, tr[s["val"]].values, terms_of(tr, name),
+                      clamp=dict(w=(0.0, 1.5), b=(-1.0, 2.0), short=(-0.15, 0.15), rested=(-0.15, 0.15)))
+        weights[name] = W
+        a, w, b = W["a"], W["w"], W["b"]
+        proj_tr = pd.Series(apply_terms(tr[f"{name}_base"].values, W, terms_of(tr, name)), index=tr.index)
         curves[name] = count_curve(proj_tr, tr[s["val"]]) if s.get("count") else ratio_curves(proj_tr, tr[s["val"]])
-        proj = te[f"{name}_base"] * (a + w * (te[f"{name}_def"] - 1) + b * te[f"{name}_absent"])
-        proj_noabs = te[f"{name}_base"] * (a + w * (te[f"{name}_def"] - 1))
+        proj = pd.Series(apply_terms(te[f"{name}_base"].values, W, terms_of(te, name)), index=te.index)
+        proj_noabs = pd.Series(apply_terms(te[f"{name}_base"].values, {"a": W["a"], "w": W["w"]},
+                                           {"w": (te[f"{name}_def"] - 1).values}), index=te.index)
         season_avg = te.groupby(["player_id", "season"])[s["val"]].transform(lambda x: x.shift().expanding().mean())
         ok = season_avg.notna()
         rel = te[s["val"]] / te[f"{name}_base"]
@@ -211,7 +243,7 @@ def fit(df, train_seasons, test_seasons):
         cal = calibration(curves[name], proj.values, te[s["val"]].values)
         mc = matchup_check(curves[name], (te[f"{name}_base"] * a).values, proj.values, te[f"{name}_def"].values, te[s["val"]].values)
         thin = te[f"{name}_absent"] >= 0.12
-        report[name] = dict(label=s["label"], n=int(len(te)), weight=w, scale=a, absence=b,
+        report[name] = dict(label=s["label"], n=int(len(te)), weight=w, scale=a, absence=b, terms=W,
                             mae_no_absence=float((te[s["val"]] - proj_noabs).abs().mean()),
                             short_rotation=dict(n=int(thin.sum()),
                                                 actual_vs_base=float((te[s["val"]][thin] / te[f"{name}_base"][thin]).mean()) if thin.sum() else None,
@@ -369,6 +401,9 @@ def build_slate(df, g, weights, curves, season, horizon_days=9, now=None, qb_cos
         players = []
         for team, opp in ((row.away_team, row.home_team), (row.home_team, row.away_team)):
             shares = sidelined[team]["shares"]
+            r_days = (row.home_rest if team == row.home_team else row.away_rest)
+            r_days = 7 if pd.isna(r_days) else float(r_days)
+            short_wk, long_rest = (1.0 if r_days < 7 else 0.0), (1.0 if r_days > 9 else 0.0)
             cand = last[(last.team == team) & (last.t >= team_last_t.get(team, 0) - 2)]
             for p in cand.itertuples():
                 if counts.get(p.player_id, 0) < 3:
@@ -385,7 +420,8 @@ def build_slate(df, g, weights, curves, season, horizon_days=9, now=None, qb_cos
                     mine = str(inj.get(p.player_id, "")) in OUT_STATUS
                     in_pool = name == "pass_yds" or p.position in POOL_POS[POOL[name]]
                     share = 0.0 if (mine or not in_pool) else shares.get(POOL[name], 0.0)
-                    proj = base * (W["a"] + W["w"] * (f - 1) + W.get("b", 0.0) * share)
+                    terms = {"w": f - 1, "b": share, "short": short_wk, "rested": long_rest}
+                    proj = base * (W["a"] + sum(W.get(k, 0.0) * v for k, v in terms.items()))
                     hist = cur[cur.player_id == p.player_id].sort_values("t")[s["val"]].tolist()
                     stats[name] = dict(proj=proj, base=base, opp_factor=f, absent_share=share, absent_lift=W.get("b", 0.0) * share,
                                        opp_rank=ranks.get((opp, p.position, name)), opp_games=n,

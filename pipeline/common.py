@@ -94,6 +94,26 @@ def mid_line(curves, proj):
     return round(best, 1)
 
 
+def fit_terms(base, actual, terms, clamp=None):
+    """Least squares for actual = base * (a + sum of coef_k * term_k). Returns {"a": .., **coefs}."""
+    keys = list(terms)
+    cols = [np.asarray(base, float)] + [np.asarray(base, float) * np.asarray(terms[k], float) for k in keys]
+    coef = np.linalg.lstsq(np.column_stack(cols), np.asarray(actual, float), rcond=None)[0]
+    out = {"a": round(float(coef[0]), 3)}
+    for i, k in enumerate(keys):
+        lo, hi = (clamp or {}).get(k, (-2.0, 2.0))
+        out[k] = round(float(min(max(coef[i + 1], lo), hi)), 3)
+    return out
+
+
+def apply_terms(base, w, terms):
+    """The projection those coefficients describe."""
+    v = np.asarray(base, float) * w["a"]
+    for k, t in terms.items():
+        v = v + np.asarray(base, float) * w.get(k, 0.0) * np.asarray(t, float)
+    return v
+
+
 def pick_bets(players, stats_meta, weights, curves, floors, min_opp_games, lines=None,
               min_edge=0.04, max_edge=0.12, cap_per_player=2, calib=None):
     """The bets this model claims, always at the line the books actually post. Without a posted
