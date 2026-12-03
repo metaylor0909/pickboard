@@ -68,7 +68,8 @@ def refresh(sport, key, prev, budget, now, has_game_soon, n_sports_active, want_
             # spend what the month can spare, keeping a reserve for game lines
             per_day = budget.per_day(now)
             afford = max(int((per_day * (every / pd.Timedelta(days=1))) * 0.6), 0)
-            soon = sorted([e for e in events if now - pd.Timedelta(hours=1) < pd.Timestamp(e["commence_time"]) < now + pd.Timedelta(hours=14)],
+            # only games you could still bet: far enough out to act on, close enough to be priced
+            soon = sorted([e for e in events if now + pd.Timedelta(minutes=30) < pd.Timestamp(e["commence_time"]) < now + pd.Timedelta(hours=14)],
                           key=lambda e: e["commence_time"])
             if afford >= len(markets):
                 n_games = max(min(len(soon), afford // len(markets)), 0)
@@ -83,8 +84,9 @@ def refresh(sport, key, prev, budget, now, has_game_soon, n_sports_active, want_
                 except Exception as e:
                     print(f"props failed for {ev['id']}: {e}")
             # drop props for games that have started
+            # a line for a game already under way is no use, so drop it
             doc["props"] = {k: v for k, v in props.items()
-                            if any(e["id"] == k and pd.Timestamp(e["commence_time"]) > now - pd.Timedelta(hours=1) for e in events)}
+                            if any(e["id"] == k and pd.Timestamp(e["commence_time"]) > now for e in events)}
             doc["props_fetched_at"] = doc["fetched_at"]
             doc["props_games"] = len(doc["props"])
     doc["remaining"] = budget.remaining
