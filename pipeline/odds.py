@@ -53,12 +53,16 @@ def propline_props(sport, key, now, horizon_h=14):
         data = json.loads(r.read().decode())
     if not isinstance(data, list):
         raise ValueError("propline returned %s, expected a list" % type(data).__name__)
-    out, props_seen = {}, 0
+    out, props_seen, dropped_early, dropped_late = {}, 0, 0, 0
     for ev in data:
         if not isinstance(ev, dict) or not ev.get("id") or not ev.get("commence_time"):
             continue
         t = pd.Timestamp(ev["commence_time"])
-        if not (now + pd.Timedelta(minutes=30) < t < now + pd.Timedelta(hours=horizon_h)):
+        if t <= now + pd.Timedelta(minutes=30):
+            dropped_early += 1
+            continue
+        if t >= now + pd.Timedelta(hours=horizon_h):
+            dropped_late += 1
             continue
         for bk in (ev.get("bookmakers") or []):
             for mk in (bk.get("markets") or []):
@@ -69,6 +73,9 @@ def propline_props(sport, key, now, horizon_h=14):
     if not props_seen:
         raise ValueError("propline returned no usable prop outcomes")
     print(f"propline {sport}: {len(out)} games, {props_seen} prop markets, daily remaining {left}")
+    # so a thin slate can be told apart from a thin feed without reading build logs
+    propline_props.last = dict(returned=len(data), kept=len(out), started_or_imminent=dropped_early,
+                               beyond_horizon=dropped_late, horizon_h=horizon_h, daily_remaining=left)
     return out
 
 
@@ -102,6 +109,7 @@ def refresh(sport, key, prev, budget, now, has_game_soon, n_sports_active, want_
                 doc["props_fetched_at"] = now.strftime("%Y-%m-%dT%H:%M:%SZ")
                 doc["props_source"] = "propline"
                 doc["props_games"] = len(got)
+                doc["props_feed"] = getattr(propline_props, "last", None)
                 want_props = False          # no need to spend Odds API credits as well
         except Exception as e:
             print(f"propline unavailable for {sport}, falling back to the odds api: {e}")

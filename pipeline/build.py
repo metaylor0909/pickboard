@@ -58,6 +58,7 @@ def main():
             lines[sport] = {}
         meta["sports"].setdefault(sport, {})["prop_lines"] = len(lines[sport])
         meta["sports"][sport]["props_source"] = (read(f"odds_{sport}.json") or {}).get("props_source")
+        meta["sports"][sport]["props_feed"] = (read(f"odds_{sport}.json") or {}).get("props_feed")
 
     docs, frames = {}, {}
     for sport, fn, season in (("nfl", nfl.run, nfl_season), ("nba", nba.run, nba_season)):
