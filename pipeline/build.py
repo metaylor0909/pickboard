@@ -23,6 +23,7 @@ def soon(games, now, hours=40):
 def main():
     now = pd.Timestamp.now(tz="UTC")
     key = os.environ.get("ODDS_API_KEY", "").strip()
+    propline_key = os.environ.get("PROPLINE_API_KEY", "").strip()
     meta = dict(updated=now.strftime("%Y-%m-%dT%H:%M:%SZ"), sports={}, odds_source="the-odds-api" if key else "free files only")
     nfl_season = now.year if now.month >= 8 else now.year - 1
     nba_season = now.year + 1 if now.month >= 10 else now.year
@@ -35,7 +36,7 @@ def main():
         doc = prev
         try:
             if key:
-                doc = odds.refresh(sport, key, prev, budget, now, on, n_active)
+                doc = odds.refresh(sport, key, prev, budget, now, on, n_active, propline_key=propline_key)
             if sport == "nfl" and (not doc or doc.get("source") != "the-odds-api" or not doc.get("events")):
                 doc = odds.nflverse_events(nfl.games(), nfl_season, now)
         except Exception as e:
@@ -53,6 +54,7 @@ def main():
             traceback.print_exc()
             lines[sport] = {}
         meta["sports"].setdefault(sport, {})["prop_lines"] = len(lines[sport])
+        meta["sports"][sport]["props_source"] = (read(f"odds_{sport}.json") or {}).get("props_source")
 
     docs, frames = {}, {}
     for sport, fn, season in (("nfl", nfl.run, nfl_season), ("nba", nba.run, nba_season)):

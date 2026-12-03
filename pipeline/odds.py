@@ -3,6 +3,7 @@ import calendar, datetime as dt, json, os, urllib.parse, urllib.request
 import pandas as pd
 
 API = "https://api.the-odds-api.com"
+PROPLINE = "https://api.prop-line.com/v1"   # same response shape, billed per request, 1000/day free
 BOOKS = os.environ.get("ODDS_BOOKS", "draftkings,fanduel,betmgm,betrivers,espnbet,hardrockbet,pinnacle,betonlineag,lowvig,bovada")
 SPORT_KEYS = {"nfl": ["americanfootball_nfl"], "nba": ["basketball_nba"], "mlb": ["baseball_mlb"]}
 # most-bet first: with few credits, breadth across games beats depth on one game
@@ -39,7 +40,39 @@ def tennis_keys(key, budget):
     return [s["key"] for s in sports if s.get("group") == "Tennis" and s.get("active") and not s.get("has_outrights")]
 
 
-def refresh(sport, key, prev, budget, now, has_game_soon, n_sports_active, want_props=True):
+def propline_props(sport, key, now, horizon_h=14):
+    """Every player prop for a sport in one request. PropLine mirrors The Odds API's shape and
+    bills per request rather than per market, so one call covers the whole slate."""
+    if sport not in PROP_MARKETS or not SPORT_KEYS.get(sport):
+        return None
+    params = dict(markets=",".join(PROP_MARKETS[sport]), oddsFormat="american", dateFormat="iso", apiKey=key)
+    url = f"{PROPLINE}/sports/{SPORT_KEYS[sport][0]}/odds?{urllib.parse.urlencode(params)}"
+    req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "pickboard/1.0"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        left = r.headers.get("X-Daily-Remaining")
+        data = json.loads(r.read().decode())
+    if not isinstance(data, list):
+        raise ValueError("propline returned %s, expected a list" % type(data).__name__)
+    out, props_seen = {}, 0
+    for ev in data:
+        if not isinstance(ev, dict) or not ev.get("id") or not ev.get("commence_time"):
+            continue
+        t = pd.Timestamp(ev["commence_time"])
+        if not (now + pd.Timedelta(minutes=30) < t < now + pd.Timedelta(hours=horizon_h)):
+            continue
+        for bk in (ev.get("bookmakers") or []):
+            for mk in (bk.get("markets") or []):
+                if mk.get("key") in PROP_MARKETS[sport] and any(
+                        o.get("description") and o.get("point") is not None for o in (mk.get("outcomes") or [])):
+                    props_seen += 1
+        out[ev["id"]] = ev
+    if not props_seen:
+        raise ValueError("propline returned no usable prop outcomes")
+    print(f"propline {sport}: {len(out)} games, {props_seen} prop markets, daily remaining {left}")
+    return out
+
+
+def refresh(sport, key, prev, budget, now, has_game_soon, n_sports_active, want_props=True, propline_key=None):
     """Decide whether to spend credits now. Returns the odds document for this sport (new or previous)."""
     last = pd.Timestamp(prev["fetched_at"]) if prev.get("fetched_at") and prev.get("source") == "the-odds-api" else None
     pulls_per_day = budget.per_day(now) / max(3.0 * n_sports_active, 3.0)
@@ -61,6 +94,17 @@ def refresh(sport, key, prev, budget, now, has_game_soon, n_sports_active, want_
         doc = dict(prev)
         events = doc["events"]
     # player props cost one credit per market per game, so only with a healthy balance and only for games in the next day
+    if want_props and sport in PROP_MARKETS and propline_key:
+        try:
+            got = propline_props(sport, propline_key, now)
+            if got:
+                doc["props"] = got
+                doc["props_fetched_at"] = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+                doc["props_source"] = "propline"
+                doc["props_games"] = len(got)
+                want_props = False          # no need to spend Odds API credits as well
+        except Exception as e:
+            print(f"propline unavailable for {sport}, falling back to the odds api: {e}")
     if want_props and sport in PROP_MARKETS:
         plast = pd.Timestamp(doc["props_fetched_at"]) if doc.get("props_fetched_at") else None
         every = pd.Timedelta(hours=float(os.environ.get("ODDS_PROPS_EVERY_H", "3")))
@@ -96,6 +140,7 @@ def refresh(sport, key, prev, budget, now, has_game_soon, n_sports_active, want_
             doc["props"] = {k: v for k, v in props.items()
                             if any(e["id"] == k and pd.Timestamp(e["commence_time"]) > now for e in events)}
             doc["props_fetched_at"] = doc["fetched_at"]
+            doc["props_source"] = "the-odds-api"
             doc["props_games"] = len(doc["props"])
     doc["remaining"] = budget.remaining
     return doc
