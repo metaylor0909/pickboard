@@ -44,16 +44,21 @@ def refresh(sport, key, prev, budget, now, has_game_soon, n_sports_active, want_
     pulls_per_day = budget.per_day(now) / max(3.0 * n_sports_active, 3.0)
     interval_h = min(max(24.0 / max(pulls_per_day, 0.01), 0.5), 12.0)
     due = last is None or (now - last) >= pd.Timedelta(hours=interval_h)
-    if not (has_game_soon and due):
-        return prev
-    keys = tennis_keys(key, budget) if sport == "tennis" else SPORT_KEYS[sport]
-    events = []
-    frm = (now - pd.Timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ"); to = (now + pd.Timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    for k in keys[:4]:
-        events += call(f"/v4/sports/{k}/odds", key, budget, markets="h2h,spreads,totals", oddsFormat="american", dateFormat="iso",
-                       bookmakers=BOOKS, commenceTimeFrom=frm, commenceTimeTo=to)
-    doc = dict(source="the-odds-api", fetched_at=now.strftime("%Y-%m-%dT%H:%M:%SZ"), events=events, props=prev.get("props", {}),
-               props_fetched_at=prev.get("props_fetched_at"))
+    if has_game_soon and due:
+        keys = tennis_keys(key, budget) if sport == "tennis" else SPORT_KEYS[sport]
+        events = []
+        frm = (now - pd.Timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ"); to = (now + pd.Timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        for k in keys[:4]:
+            events += call(f"/v4/sports/{k}/odds", key, budget, markets="h2h,spreads,totals", oddsFormat="american", dateFormat="iso",
+                           bookmakers=BOOKS, commenceTimeFrom=frm, commenceTimeTo=to)
+        doc = dict(source="the-odds-api", fetched_at=now.strftime("%Y-%m-%dT%H:%M:%SZ"), events=events, props=prev.get("props", {}),
+                   props_fetched_at=prev.get("props_fetched_at"))
+    else:
+        # game lines are still fresh, but prop lines are on their own clock
+        if prev.get("source") != "the-odds-api" or not prev.get("events"):
+            return prev
+        doc = dict(prev)
+        events = doc["events"]
     # player props cost one credit per market per game, so only with a healthy balance and only for games in the next day
     if want_props and sport in PROP_MARKETS:
         plast = pd.Timestamp(doc["props_fetched_at"]) if doc.get("props_fetched_at") else None
