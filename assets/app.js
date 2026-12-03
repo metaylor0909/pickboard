@@ -428,8 +428,14 @@
   function calcState(r) {
     return calc[r.id] || { line: r.ref, side: r.shift >= 0 ? 'over' : 'under', am: null };
   }
+  function calibOffset(stat) {
+    var c = st.docs[st.sport] && st.docs[st.sport].calibration;
+    return (c && c[stat] && c[stat].applied) || 0;
+  }
   function calcOut(r) {
-    var c = calcState(r), po = pOver(r.cv, r.x.proj, c.line);
+    var c = calcState(r);
+    // same correction the bet list uses, so a hand-typed line is judged on the same basis
+    var po = Math.min(Math.max(pOver(r.cv, r.x.proj, c.line) - calibOffset(r.k), 0.01), 0.99);
     var p = c.side === 'over' ? po : 1 - po;
     var out = [h('span', { class: 'pct' }, fmtPct(p)), h('span', null, 'chance of ' + c.side + ' ' + c.line + ' · fair odds ' + fmtAm(PB.probToAm(Math.min(Math.max(p, 0.01), 0.99))))];
     if (r.market && r.market.point === c.line) out.push(h('span', { class: 'hint' }, 'Market says ' + fmtPct(c.side === 'over' ? r.market.p : 1 - r.market.p) + '.'));
