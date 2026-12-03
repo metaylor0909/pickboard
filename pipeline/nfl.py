@@ -209,10 +209,12 @@ def terms_of(d, name):
     mid = OWN_SHARE_MID[POOL[name]]
     return {"w": (d[f"{name}_def"] - 1).values,
             "b": d[f"{name}_absent"].values,
-            # a role-size interaction was fitted here and left out on purpose: its coefficients
-            # ran into their limits on every stat, which is an unstable fit, not a finding
-            "short": d["short_week"].values,
-            "rested": d["long_rest"].values}
+            # Two terms were fitted here and left out on purpose. A role-size interaction ran into its
+            # limits on every stat, and short-week/extra-rest terms came out +0.090 on passing but
+            # -0.048 on rushing while held-out accuracy moved by hundredths of a yard. A coefficient
+            # that flips sign between stats is noise, not a rest effect. The rest days are still
+            # carried through to the page as plain information.
+            }
 
 
 def eligible(df, name):
@@ -227,7 +229,7 @@ def fit(df, train_seasons, test_seasons):
         e = eligible(df, name)
         tr, te = e[e.season.isin(train_seasons)], e[e.season.isin(test_seasons)]
         W = fit_terms(tr[f"{name}_base"].values, tr[s["val"]].values, terms_of(tr, name),
-                      clamp=dict(w=(0.0, 1.5), b=(-1.0, 2.0), short=(-0.15, 0.15), rested=(-0.15, 0.15)))
+                      clamp=dict(w=(0.0, 1.5), b=(-1.0, 2.0)))
         weights[name] = W
         a, w, b = W["a"], W["w"], W["b"]
         proj_tr = pd.Series(apply_terms(tr[f"{name}_base"].values, W, terms_of(tr, name)), index=tr.index)
@@ -403,7 +405,6 @@ def build_slate(df, g, weights, curves, season, horizon_days=9, now=None, qb_cos
             shares = sidelined[team]["shares"]
             r_days = (row.home_rest if team == row.home_team else row.away_rest)
             r_days = 7 if pd.isna(r_days) else float(r_days)
-            short_wk, long_rest = (1.0 if r_days < 7 else 0.0), (1.0 if r_days > 9 else 0.0)
             cand = last[(last.team == team) & (last.t >= team_last_t.get(team, 0) - 2)]
             for p in cand.itertuples():
                 if counts.get(p.player_id, 0) < 3:
@@ -420,10 +421,11 @@ def build_slate(df, g, weights, curves, season, horizon_days=9, now=None, qb_cos
                     mine = str(inj.get(p.player_id, "")) in OUT_STATUS
                     in_pool = name == "pass_yds" or p.position in POOL_POS[POOL[name]]
                     share = 0.0 if (mine or not in_pool) else shares.get(POOL[name], 0.0)
-                    terms = {"w": f - 1, "b": share, "short": short_wk, "rested": long_rest}
+                    terms = {"w": f - 1, "b": share}
                     proj = base * (W["a"] + sum(W.get(k, 0.0) * v for k, v in terms.items()))
                     hist = cur[cur.player_id == p.player_id].sort_values("t")[s["val"]].tolist()
                     stats[name] = dict(proj=proj, base=base, opp_factor=f, absent_share=share, absent_lift=W.get("b", 0.0) * share,
+                                       rest_days=r_days,
                                        opp_rank=ranks.get((opp, p.position, name)), opp_games=n,
                                        last5=hist[-5:], avg=float(np.mean(hist)), median=float(np.median(hist)))
                 if stats:

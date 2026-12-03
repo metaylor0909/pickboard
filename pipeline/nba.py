@@ -186,13 +186,23 @@ def eligible(df, name):
     return df[(df.n_prior >= 5) & (df.min_proj >= MIN_FLOOR) & (df[f"{name}_base"] >= STATS[name]["floor"])]
 
 
+# Scaling the absence lift by how big the player's own role already is only earns its place on the
+# stats that actually redistribute: when a teammate sits, scoring and ball-handling shift toward the
+# busiest players, while rebounds go to whoever is on the floor and threes follow role type rather
+# than role size. On held-out seasons the term improved points, assists and PRA and made rebounds and
+# threes worse, so it is applied to the first three only.
+ROLE_STATS = ("points", "assists", "pra")
+
+
 def terms_of(d, name):
     """The adjustments a projection carries, beyond the player's own baseline."""
-    return {"w": (d[f"{name}_def"] - 1).values,
-            "b": d["absent_share"].values,
-            "c": (d["absent_share"] * (d[f"{name}_own"] - OWN_SHARE_MID)).values,
-            "b2b": d["b2b"].values,
-            "pace": (d["opp_pace"] - 1).values}
+    t = {"w": (d[f"{name}_def"] - 1).values,
+         "b": d["absent_share"].values,
+         "b2b": d["b2b"].values,
+         "pace": (d["opp_pace"] - 1).values}
+    if name in ROLE_STATS:
+        t["c"] = (d["absent_share"] * (d[f"{name}_own"] - OWN_SHARE_MID)).values
+    return t
 
 
 def fit(df, train, test):
@@ -338,6 +348,13 @@ def build_slate(df, sched, sched_prev, weights, curves, season, horizon_days=4, 
             sidelined = [(p.athlete_display_name, float(p.min_now)) for p in cand.itertuples()
                          if OUT_RE.search((inj.get(norm_name(p.athlete_display_name)) or {}).get("status", "") or "")]
             absent_share = min(sum(m for _, m in sidelined) / 240.0, 0.5)
+            td_all = team_dates.get(team, [])
+            b2b = 1.0 if (len(td_all) and (row.tip.tz_convert("UTC").normalize() - pd.Timestamp(td_all[-1]).tz_localize("UTC").normalize()).days <= 1) else 0.0
+            for nm in STATS:
+                tot_base = float(sum(getattr(p, f"{nm}_now", 0.0) or 0.0 for p in cand.itertuples()))
+                if tot_base > 0:
+                    own_share[(team, nm)] = {p.player_id: min(max(float(getattr(p, f"{nm}_now", 0.0) or 0.0) / tot_base, 0.0), 0.45)
+                                             for p in cand.itertuples()}
             for p in cand.itertuples():
                 if counts.get(p.player_id, 0) < 5:
                     continue
@@ -365,13 +382,6 @@ def build_slate(df, sched, sched_prev, weights, curves, season, horizon_days=4, 
                     status = hurt["status"] if hurt else (None if p.date >= td[-1] else "Missed last game")
                     players.append(dict(id=str(p.player_id), name=p.athlete_display_name, pos=p.pos, team=team, opp=opp, minutes=float(p.min_now),
                                         status=status, status_detail=(hurt or {}).get("detail") or None, stats=stats))
-            td_all = team_dates.get(team, [])
-            b2b = 1.0 if (len(td_all) and (row.tip.tz_convert("UTC").normalize() - pd.Timestamp(td_all[-1]).tz_localize("UTC").normalize()).days <= 1) else 0.0
-            for nm in STATS:
-                tot_base = float(sum(getattr(p, f"{nm}_now", 0.0) or 0.0 for p in cand.itertuples()))
-                if tot_base > 0:
-                    own_share[(team, nm)] = {p.player_id: min(max(float(getattr(p, f"{nm}_now", 0.0) or 0.0) / tot_base, 0.0), 0.45)
-                                             for p in cand.itertuples()}
             lost = sum(float(p.points_now) for p in cand.itertuples()
                        if OUT_RE.search((inj.get(norm_name(p.athlete_display_name)) or {}).get("status", "") or ""))
             team_out[team] = dict(share=absent_share, points_out=round(lost, 1),

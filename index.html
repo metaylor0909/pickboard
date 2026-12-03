@@ -73,7 +73,7 @@
       <div class="method">
         <div>
           <h3>Where the numbers come from</h3>
-          <p>Each player starts from his own recent workload and long-run efficiency. That is then moved by how much the opposing defense allows to his position, measured against what those opponents usually produce, and by who is ruled out &mdash; the minutes, carries and targets a missing player would have taken go to someone, and the size of that lift is measured from past games.</p>
+          <p>Each player starts from his own recent workload and long-run efficiency. That is then moved by how much the opposing defense allows to his position, measured against what those opponents usually produce, and by who is ruled out &mdash; the minutes, carries and targets a missing player would have taken go to someone, and the size of that lift is measured from past games. For NBA points, assists and points-rebounds-assists that lift is now scaled by how big the player&rsquo;s own role already is, because scoring and ball-handling shift toward the busiest players when a teammate sits. It is deliberately not applied to rebounds or threes, where it made the test seasons worse &mdash; rebounds go to whoever is on the floor. The projection also carries how fast the opponent plays.</p>
         </div>
         <div>
           <h3>Chance, not a projection</h3>
@@ -103,7 +103,7 @@
         </div>
         <div class="full">
           <h3>What it cannot do</h3>
-          <p>These are estimates and no pick is a sure thing. The projections have been checked against game results, not against sportsbook prop lines, so they show which outcomes are likelier, not that betting them makes money. The absence lift is spread evenly across everyone in a role, so a true feature back is treated like a committee. A backup quarterback&rsquo;s effect on his receivers is not modelled. Late scratches, role changes and weather are not in the stats until the next update. A standard &minus;110 bet has to win 52.4% of the time just to break even.</p>
+          <p>These are estimates and no pick is a sure thing. The projections have been checked against game results, not against sportsbook prop lines, so they show which outcomes are likelier, not that betting them makes money. In the NFL the absence lift is still spread evenly across everyone in a role, so a true feature back is treated like a committee: the role-size term that works in the NBA was fitted here too and left out on purpose, because its coefficients ran into their limits on every stat, which is an unstable fit rather than a finding. Short weeks and extra rest were fitted for the NFL and left out for the same reason: the effect came out positive on passing and negative on rushing and never improved the test seasons, so the rest days are shown as information and are not in the number. NBA back-to-backs measured at essentially zero and are kept only so the number is visible. A backup quarterback&rsquo;s effect on his receivers is not modelled. Late scratches, role changes and weather are not in the stats until the next update. A standard &minus;110 bet has to win 52.4% of the time just to break even.</p>
         </div>
       </div>
     </div>

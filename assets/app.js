@@ -181,9 +181,26 @@
     var what = st.sport === 'nba' ? 'minutes and usage' : 'share of the work';
     return 'With ' + names + ' out, his ' + what + ' should rise, worth about ' + Math.round(lift * 100) + '% here.';
   }
+  function whyContext(r) {
+    /* the smaller adjustments: how fast the opponent plays, and how much rest the team has had */
+    var out = [];
+    if (st.sport === 'nba') {
+      var pace = r.x.pace;
+      if (pace && Math.abs(pace - 1) >= 0.02)
+        out.push(r.pl.opp + ' plays ' + Math.round(Math.abs(pace - 1) * 100) + '% ' + (pace > 1 ? 'faster' : 'slower') +
+          ' than the league, so there are ' + (pace > 1 ? 'more' : 'fewer') + ' chances to go round.');
+      if (r.x.b2b) out.push('Second night in a row, which the record says costs almost nothing.');
+    } else {
+      /* rest days are shown as plain information: they are deliberately not in the projection,
+         because the fitted effect flipped sign between stats and never improved the test seasons */
+      var d = r.x.rest_days;
+      if (d && d < 7) out.push('Short week on ' + Math.round(d) + ' days\u2019 rest, which the record says does not move the number either way.');
+      else if (d && d > 9) out.push('Coming off ' + Math.round(d) + ' days\u2019 rest, which the record says does not move the number either way.');
+    }
+    return out.length ? out.join(' ') : null;
+  }
   function why(r) {
-    var a = whyAbsence(r);
-    return a ? whyMatchup(r) + ' ' + a : whyMatchup(r);
+    return [whyMatchup(r), whyAbsence(r), whyContext(r)].filter(Boolean).join(' ');
   }
   function statBets(G) {
     /* the bets the pipeline wrote down and is tracking, always at a line the books actually post */
