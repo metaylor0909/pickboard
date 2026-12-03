@@ -24,7 +24,10 @@ def main():
     now = pd.Timestamp.now(tz="UTC")
     key = os.environ.get("ODDS_API_KEY", "").strip()
     propline_key = os.environ.get("PROPLINE_API_KEY", "").strip()
-    meta = dict(updated=now.strftime("%Y-%m-%dT%H:%M:%SZ"), sports={}, odds_source="the-odds-api" if key else "free files only")
+    # record whether each key is configured, never the key itself, so the page can say which prop
+    # feed it is actually on rather than leaving it to be guessed from the output
+    meta = dict(updated=now.strftime("%Y-%m-%dT%H:%M:%SZ"), sports={}, odds_source="the-odds-api" if key else "free files only",
+                propline_key=bool(propline_key))
     nfl_season = now.year if now.month >= 8 else now.year - 1
     nba_season = now.year + 1 if now.month >= 10 else now.year
     budget = odds.Budget(read("odds_state.json"))

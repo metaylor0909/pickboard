@@ -774,6 +774,15 @@
     box.textContent = '';
     var m = st.meta;
     append(box, h('span', null, m ? 'Data built ' + ago(m.updated) + '. ' + (m.odds_source === 'the-odds-api' ? 'Lines from The Odds API' + (m.credits_remaining != null ? ' (' + Math.round(m.credits_remaining) + ' credits left this month).' : '.') : 'No Odds API key set, so only the free NFL line source is loaded.') : 'Data status unavailable.'));
+    if (m) {
+      var src = null, sports = m.sports || {};
+      ['nba', 'nfl'].forEach(function (sp) { if (sports[sp] && sports[sp].props_source) src = sports[sp].props_source; });
+      append(box, h('span', null, m.propline_key
+        ? (src === 'propline'
+            ? 'PropLine key is set and prop lines are coming from it, so coverage is not limited by Odds API credits.'
+            : 'PropLine key is set, but the last build still fell back to the Odds API. PropLine may have refused the key or returned nothing.')
+        : 'No PropLine key is set, so prop lines come from the Odds API allowance and cover only a few games a day.'));
+    }
     append(box, h('span', null, 'bet365 is not in any free feed, so its line and price are typed in by you.'));
     ['nfl', 'nba'].forEach(function (sp) {
       var d = st.docs[sp];
