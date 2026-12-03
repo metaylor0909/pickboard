@@ -49,6 +49,13 @@ def main():
             write_json(os.path.join(OUT, f"odds_{sport}.json"), clean(doc))
             meta["sports"].setdefault(sport, {}).update(odds_source=doc.get("source"), odds_at=doc.get("fetched_at"), odds_events=len(doc.get("events", [])))
     calib = read("calibration.json") or {}
+    # how far the stated chances have sat from the realised hit rate, read before the models run so
+    # the correction is current. Kept out of calibration.json, which market_offset rewrites whole.
+    try:
+        outc = ledger.outcome_offset(ledger.migrate(ledger.load(os.path.join(OUT, "ledger.json"))))
+    except Exception:
+        traceback.print_exc()
+        outc = {}
     lines = {}
     for sport in ("nfl", "nba"):
         try:
@@ -63,13 +70,18 @@ def main():
     docs, frames = {}, {}
     for sport, fn, season in (("nfl", nfl.run, nfl_season), ("nba", nba.run, nba_season)):
         try:
-            frames[sport], docs[sport], seen = fn(season, prop_lines=lines.get(sport), calib=calib.get(sport))
+            def with_outcome(c):
+                c = dict(c or {})
+                c["__outcome__"] = outc.get(sport) or {}
+                return c
+            frames[sport], docs[sport], seen = fn(season, prop_lines=lines.get(sport),
+                                                  calib=with_outcome(calib.get(sport)))
             # learn how far this model sits from the books, then redo the picks without that gap
             new_calib = common_market_offset(seen, calib.get(sport))
             if new_calib:
                 calib[sport] = new_calib
                 mod = nfl if sport == "nfl" else nba
-                repick(docs[sport], lines.get(sport), new_calib, mod.FLOORS_BET, mod.MIN_OPP_GAMES)
+                repick(docs[sport], lines.get(sport), with_outcome(new_calib), mod.FLOORS_BET, mod.MIN_OPP_GAMES)
             write_json(os.path.join(OUT, f"{sport}.json"), docs[sport])
             meta["sports"].setdefault(sport, {}).update(ok=True, games=len(docs[sport]["games"]),
                                                         bets=sum(len(g.get("bets") or []) for g in docs[sport]["games"]))
@@ -89,6 +101,8 @@ def main():
         traceback.print_exc()
         meta["ledger"] = dict(error=str(e)[:200])
 
+    write_json(os.path.join(OUT, "outcomes.json"), clean(outc))
+    meta["outcomes"] = outc
     write_json(os.path.join(OUT, "calibration.json"), clean(calib))
     meta["calibration"] = {sp: {k: v.get("offset") for k, v in (c or {}).items()} for sp, c in calib.items()}
     write_json(os.path.join(OUT, "odds_state.json"), dict(remaining=budget.remaining))

@@ -1,5 +1,5 @@
 """Shared helpers for the Pick Board pipeline."""
-import io, json, os, re, time, urllib.request
+import io, json, math, os, re, time, urllib.request
 import numpy as np
 import pandas as pd
 
@@ -156,6 +156,16 @@ def pick_bets(players, stats_meta, weights, curves, floors, min_opp_games, lines
             over = p_over_model >= mkt_over
             chance = p_over_model if over else 1 - p_over_model
             ref = mkt_over if over else 1 - mkt_over
+            # If the graded record says this model overclaims, pull every stated chance toward
+            # what actually happened. It applies to the chance of the side being bet, not to the
+            # over, so it cannot flip a pick -- it shrinks the claimed edge, and an overclaiming
+            # model stops finding bets instead of restating the same ones at new numbers. Dormant
+            # until the record is long enough to fit; see ledger.outcome_offset.
+            oc = calib.get("__outcome__") or {}
+            slope = float(oc.get("applied") or 1.0)
+            if slope != 1.0:
+                z = math.log(chance / (1 - chance)) * slope
+                chance = min(max(1.0 / (1.0 + math.exp(-z)), 0.01), 0.99)
             edge = chance - ref
             if edge > max_edge:
                 # the books see role and minutes first; a gap this wide is this model missing

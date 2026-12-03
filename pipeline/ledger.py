@@ -282,3 +282,86 @@ def settle_nba_espn(ledger, now, back_days=4):
             done += 1
         print(f"espn settled {day}: {done} so far")
     return done
+
+
+# ---------------------------------------------------------------------------
+# Learning from how the bets actually landed
+#
+# The model learns from box scores, which is the right place: every player, every stat, including
+# the ones it correctly passed on. Graded bets are a far smaller and deliberately selected sample,
+# so fitting to them early would be fitting to noise -- at a few dozen bets the confidence band on
+# the hit rate is wide enough to contain a coin flip.
+#
+# What they can eventually say is whether a stated chance means what it claims. If the model says
+# 60% and those bets land 53%, it is overclaiming, and that is a single number: a shift in log-odds
+# applied to every stated chance. Shrinking the stated chance also shrinks the claimed edge, so an
+# overclaiming model quietly stops finding bets rather than keeping the same picks at new numbers.
+#
+# It stays dormant until there is enough to fit, then fades in rather than switching on at a cliff.
+# ---------------------------------------------------------------------------
+
+MIN_GRADED = 300      # below this, no correction at all
+FULL_AT = 600         # full strength here; between the two it ramps
+MIN_SLOPE = 0.3       # the most the stated chances can ever be pulled toward even money
+MAX_SLOPE = 1.0       # and they are never pushed away from it
+
+
+def _logit(p):
+    p = min(max(float(p), 1e-6), 1 - 1e-6)
+    return float(np.log(p / (1 - p)))
+
+
+def shrink_chance(p, slope):
+    """A stated chance pulled toward even money.
+
+    Overconfidence is a claim too far from 50%, not a claim that is uniformly too high, so the
+    correction scales the log-odds rather than shifting them: 50% stays 50%, and a 70% call moves
+    further than a 55% one. A slope of 1 changes nothing.
+    """
+    if slope is None or slope == 1.0:
+        return float(p)
+    z = _logit(p) * float(slope)
+    return float(1.0 / (1.0 + np.exp(-z)))
+
+
+def _fit_slope(ps, hits):
+    """The scaling of the log-odds that makes the stated chances add up to what actually happened."""
+    def gap(a):
+        return sum(shrink_chance(p, a) for p in ps) - sum(hits)
+    # The ceiling is 1.0 on purpose: this correction can shrink a claim but never inflate one.
+    # A record running ahead of its stated chances is far more likely to be a lucky stretch than a
+    # genuinely underconfident model, and raising stated chances off a hot run is the exact mistake
+    # the record exists to catch.
+    lo, hi = MIN_SLOPE, 1.0
+    if gap(lo) > 0:          # overclaiming beyond what any allowed slope can fix
+        return lo
+    if gap(hi) < 0:          # running ahead of its claims: leave it alone
+        return hi
+    for _ in range(60):
+        mid = (lo + hi) / 2
+        if gap(mid) > 0:
+            hi = mid
+        else:
+            lo = mid
+    return (lo + hi) / 2
+
+
+def outcome_offset(ledger, min_graded=MIN_GRADED, full_at=FULL_AT):
+    """Per sport: how far the stated chances have sat from the realised hit rate, if there is
+    enough to say. Returns a dormant entry with a count when there is not."""
+    out = {}
+    for sp in ("nfl", "nba"):
+        done = [r for r in ledger if r["sport"] == sp and r["status"] in ("hit", "miss")]
+        n = len(done)
+        if n < min_graded:
+            out[sp] = dict(n=n, needed=min_graded - n, active=False, slope=1.0, applied=1.0)
+            continue
+        ps = [float(r["chance"]) for r in done]
+        hits = [1.0 if r["status"] == "hit" else 0.0 for r in done]
+        a = _fit_slope(ps, hits)
+        w = min(1.0, n / float(full_at))
+        out[sp] = dict(n=n, needed=0, active=True,
+                       predicted=round(sum(ps) / n, 4), actual=round(sum(hits) / n, 4),
+                       slope=round(float(a), 4), applied=round(1.0 + (float(a) - 1.0) * w, 4),
+                       weight=round(w, 3))
+    return out

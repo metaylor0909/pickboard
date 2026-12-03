@@ -711,6 +711,11 @@
     }
     if (!box.firstChild) append(box, h('p', { class: 'empty-line' }, 'Test results load with the data.'));
   }
+  function shrinkChance(p, slope) {
+    if (!slope || slope === 1) return p;
+    var z = Math.log(p / (1 - p)) * slope;
+    return 1 / (1 + Math.exp(-z));
+  }
   function renderRecord() {
     var box = $('record');
     if (!box) return;
@@ -739,6 +744,31 @@
           return h('tr', null, h('th', null, Math.round(b.lo * 100) + '\u2013' + Math.round(Math.min(b.hi, 1) * 100) + '%'),
             h('td', { class: 'num' }, String(b.n)), h('td', { class: 'num' }, fmtPct(b.predicted)), h('td', { class: 'num' }, fmtPct(b.actual)));
         })))));
+    }
+    var oc = (st.meta && st.meta.outcomes) || null;
+    var ocs = oc ? (oc.nba || oc.nfl) : null;
+    if (ocs) {
+      append(box, h('h3', { class: 'subsec' }, 'Learning from the record'));
+      var parts = [];
+      ['nba', 'nfl'].forEach(function (sp) {
+        var o = oc[sp]; if (!o) return;
+        if (o.active) {
+          var was = 0.60, now = shrinkChance(was, o.applied);
+          parts.push(h('div', { class: 'recrow' },
+            h('span', { class: 'row-main' }, h('span', { class: 'row-title' }, SPORTS[sp] + ' \u00b7 correcting'),
+              h('span', { class: 'row-sub' }, 'said ' + fmtPct(o.predicted) + ', hit ' + fmtPct(o.actual) + ' over ' + o.n + ' bets')),
+            h('span', { class: 'num' }, fmtPct(was) + ' \u2192 ' + fmtPct(now)),
+            h('span', { class: 'tag ' + (o.applied < 1 ? 'warn' : '') }, o.applied < 1 ? 'Shrinking' : 'As stated')));
+        } else {
+          parts.push(h('div', { class: 'recrow' },
+            h('span', { class: 'row-main' }, h('span', { class: 'row-title' }, SPORTS[sp] + ' \u00b7 not yet'),
+              h('span', { class: 'row-sub' }, o.n + ' graded, ' + o.needed + ' more before it corrects anything')),
+            h('span', { class: 'num' }, ''),
+            h('span', { class: 'tag' }, 'Dormant')));
+        }
+      });
+      append(box, h('div', { class: 'rows' }, parts));
+      append(box, h('p', { class: 'fine' }, 'Once there are enough graded bets, the stated chances are checked against what actually happened and pulled toward even money if they have been running ahead of themselves. Shrinking a chance also shrinks the claimed edge, so an overclaiming model stops finding bets rather than restating the same ones at new numbers. It can only ever shrink a chance, never raise one \u2014 a record running ahead of its claims is more likely a lucky stretch than a model being too modest.'));
     }
     if ((rc.by_day || []).length) {
       append(box, h('h3', { class: 'subsec' }, 'By night'));
