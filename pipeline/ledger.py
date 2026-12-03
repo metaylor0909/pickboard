@@ -162,7 +162,9 @@ def migrate(ledger):
 def update(path, sport_games, frames, now, keep_days=120):
     """Settle what finished, write down what is coming, and return the scoreboard."""
     ledger = migrate(load(path))
-    settled = settle_nba(ledger, frames.get("nba")) + settle_nfl(ledger, frames.get("nfl"))
+    # ESPN first for the night just played, then the stats feed as the backstop for anything older
+    settled = settle_nba_espn(ledger, now)
+    settled += settle_nba(ledger, frames.get("nba")) + settle_nfl(ledger, frames.get("nfl"))
     added = 0
     for sport, games in sport_games.items():
         added += record(ledger, sport, games, now)
@@ -170,3 +172,103 @@ def update(path, sport_games, frames, now, keep_days=120):
     ledger = [r for r in ledger if r["date"] >= cutoff]
     ledger.sort(key=lambda r: (r["time"], r["id"]))
     return ledger, summary(ledger), dict(added=added, settled=settled)
+
+
+# ---------------------------------------------------------------------------
+# Same-night settlement
+#
+# The season stats feed publishes a day or two behind, so a bet placed on Tuesday could not be
+# graded until Thursday and the record was permanently blank for the night just played. ESPN posts
+# a box score within minutes of the final buzzer, so open bets are graded from there first and the
+# stats feed stays the backstop. NBA only for now: its ids in this ledger are ESPN's own, so a
+# player matches exactly. The NFL ledger carries nflverse ids, which would need name matching, and
+# a wrong grade is worse than a late one.
+# ---------------------------------------------------------------------------
+
+ESPN_NBA = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba"
+
+
+def _espn(url, timeout=25):
+    import urllib.request
+    req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "pickboard/1.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode())
+
+
+def _made(v):
+    """ESPN writes a made-attempted stat as "7-12"; the made half is the one that settles a bet."""
+    try:
+        return float(str(v).split("-")[0])
+    except Exception:
+        return None
+
+
+def espn_nba_day(day):
+    """{espn athlete id: stats} plus the set of team abbreviations that actually played that day."""
+    ymd = str(day).replace("-", "")
+    board = _espn(f"{ESPN_NBA}/scoreboard?dates={ymd}&limit=100")
+    out, teams = {}, set()
+    for ev in (board.get("events") or []):
+        comp = (ev.get("competitions") or [{}])[0]
+        # only a finished game can settle anything
+        if not ((comp.get("status") or {}).get("type") or {}).get("completed"):
+            continue
+        for c in (comp.get("competitors") or []):
+            ab = ((c.get("team") or {}).get("abbreviation") or "").upper()
+            if ab:
+                teams.add(ab)
+        try:
+            summary = _espn(f"{ESPN_NBA}/summary?event={ev.get('id')}")
+        except Exception:
+            continue
+        for side in ((summary.get("boxscore") or {}).get("players") or []):
+            for grp in (side.get("statistics") or []):
+                names = [str(n).upper() for n in (grp.get("names") or [])]
+                for a in (grp.get("athletes") or []):
+                    aid = str(((a.get("athlete") or {}).get("id") or "")).strip()
+                    vals = a.get("stats") or []
+                    if not aid or a.get("didNotPlay") or len(vals) != len(names):
+                        continue
+                    s = dict(zip(names, vals))
+                    try:
+                        pts, reb, ast = float(s["PTS"]), float(s["REB"]), float(s["AST"])
+                    except Exception:
+                        continue
+                    out[aid] = {"points": pts, "rebounds": reb, "assists": ast,
+                                "threes": _made(s.get("3PT")), "pra": pts + reb + ast}
+    return out, teams
+
+
+def settle_nba_espn(ledger, now, back_days=4):
+    """Grade open NBA bets from ESPN box scores for the last few days."""
+    days = sorted({r["date"] for r in ledger
+                   if r["status"] == "open" and r["sport"] == "nba"
+                   and r["date"] <= now.strftime("%Y-%m-%d")
+                   and r["date"] >= (now - pd.Timedelta(days=back_days)).strftime("%Y-%m-%d")})
+    done = 0
+    for day in days:
+        try:
+            stats, teams = espn_nba_day(day)
+        except Exception as e:
+            print(f"espn box scores unavailable for {day}: {e}")
+            continue
+        if not stats:
+            continue
+        for rec in ledger:
+            if rec["status"] != "open" or rec["sport"] != "nba" or rec["date"] != day:
+                continue
+            row = stats.get(pid(rec["player_id"]))
+            if row is None:
+                # only a no-show in a game that was actually played is a scratch
+                if str(rec["team"]).upper() in teams:
+                    rec["status"], rec["actual"] = "void", None
+                    done += 1
+                continue
+            val = row.get(rec["stat"])
+            if val is None:
+                continue
+            rec["actual"] = float(val)
+            rec["status"] = "hit" if ((float(val) > rec["line"]) == (rec["side"] == "over")) else "miss"
+            done += 1
+        print(f"espn settled {day}: {done} so far")
+    return done
