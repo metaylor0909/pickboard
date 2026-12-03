@@ -2,7 +2,7 @@
 import math
 import numpy as np
 import pandas as pd
-from common import fetch, pick_bets, ew_prior, ew_sum_prior, ratio_curves, count_curve, matchup_check, p_over, calibration, ridge_ratings, predict_game, clean
+from common import fetch, norm_name, pick_bets, ew_prior, ew_sum_prior, ratio_curves, count_curve, matchup_check, p_over, calibration, ridge_ratings, predict_game, clean
 
 REL = "https://github.com/nflverse/nflverse-data/releases/download"
 TEAMS = {"ARI": "Arizona Cardinals", "ATL": "Atlanta Falcons", "BAL": "Baltimore Ravens", "BUF": "Buffalo Bills", "CAR": "Carolina Panthers",
@@ -393,6 +393,9 @@ def build_slate(df, g, weights, curves, season, horizon_days=9, now=None, qb_cos
                 if stats:
                     players.append(dict(id=p.player_id, name=p.player_display_name, pos=p.position, team=team, opp=opp,
                                         status=inj.get(p.player_id), stats=stats))
+        gkey = (norm_name(TEAMS.get(row.away_team, row.away_team)), norm_name(TEAMS.get(row.home_team, row.home_team)))
+        bets_here, far_here = pick_bets(players, {k: dict(label=v["label"], market=v["market"]) for k, v in STATS.items()},
+                                        weights, curves, FLOORS_BET, MIN_OPP_GAMES, (prop_lines or {}).get(gkey))
         out.append(dict(id=row.game_id, time=row.kick.tz_convert("UTC").strftime("%Y-%m-%dT%H:%M:%SZ"), week=int(row.week), season=int(season),
                         away=TEAMS.get(row.away_team, row.away_team), home=TEAMS.get(row.home_team, row.home_team),
                         away_abbr=row.away_team, home_abbr=row.home_team,
@@ -400,7 +403,7 @@ def build_slate(df, g, weights, curves, season, horizon_days=9, now=None, qb_cos
                                   ml_home=None if pd.isna(row.home_moneyline) else int(row.home_moneyline), ml_away=None if pd.isna(row.away_moneyline) else int(row.away_moneyline),
                                   source="nflverse schedule file"),
                         model=model, players=players,
-                        bets=pick_bets(players, {k: dict(label=v["label"], market=v["market"]) for k, v in STATS.items()}, weights, curves, FLOORS_BET, MIN_OPP_GAMES, prop_lines),
+                        bets=bets_here, far_from_market=far_here,
                         sidelined={t: {k: v for k, v in d.items() if k != "shares"} for t, d in sidelined.items()}))
     defense = [dict(team=k[0], pos=k[1], stat=k[2], factor=v[0], games=v[1], rank=ranks.get(k)) for k, v in fac.items() if k[1] in STATS[k[2]]["pos"]]
     return out, defense, bool(out_by_team)

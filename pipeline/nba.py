@@ -315,6 +315,9 @@ def build_slate(df, sched, sched_prev, weights, curves, season, horizon_days=4, 
                        if OUT_RE.search((inj.get(norm_name(p.athlete_display_name)) or {}).get("status", "") or ""))
             team_out[team] = dict(share=absent_share, points_out=round(lost, 1),
                                   players=[n for n, _ in sorted(sidelined, key=lambda x: -x[1])])
+        gkey = (norm_name(NAME_FIX.get(away, away)), norm_name(NAME_FIX.get(home, home)))
+        bets_here, far_here = pick_bets(players, {k: dict(label=v["label"], market=v["market"]) for k, v in STATS.items()},
+                                        weights, curves, FLOORS_BET, MIN_OPP_GAMES, (prop_lines or {}).get(gkey))
         if pg:
             hs = team_out.get(row.home_abbreviation, {}).get("points_out", 0.0)
             as_ = team_out.get(row.away_abbreviation, {}).get("points_out", 0.0)
@@ -323,7 +326,7 @@ def build_slate(df, sched, sched_prev, weights, curves, season, horizon_days=4, 
                          home_pts_healthy=pg[0], away_pts_healthy=pg[1], absence_points=dict(home=absence_cost * hs, away=absence_cost * as_))
         out.append(dict(id=str(row.game_id), time=row.tip.strftime("%Y-%m-%dT%H:%M:%SZ"), away=NAME_FIX.get(away, away), home=NAME_FIX.get(home, home),
                         away_abbr=row.away_abbreviation, home_abbr=row.home_abbreviation, line=None, model=model, players=players,
-                        bets=pick_bets(players, {k: dict(label=v["label"], market=v["market"]) for k, v in STATS.items()}, weights, curves, FLOORS_BET, MIN_OPP_GAMES, prop_lines),
+                        bets=bets_here, far_from_market=far_here,
                         sidelined=team_out))
     defense = [dict(team=k[0], pos=k[1], stat=k[2], factor=v[0], games=v[1], rank=ranks.get(k)) for k, v in fac.items()]
     return out, defense, len(inj)

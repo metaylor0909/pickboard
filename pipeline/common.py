@@ -95,11 +95,11 @@ def mid_line(curves, proj):
 
 
 def pick_bets(players, stats_meta, weights, curves, floors, min_opp_games, lines=None,
-              min_edge=0.04, cap_per_player=2):
+              min_edge=0.04, max_edge=0.12, cap_per_player=2):
     """The bets this model claims, always at the line the books actually post. Without a posted
     line there is no bet: comparing a projection with a line nobody offers proves nothing."""
     lines = lines or {}
-    out = []
+    out, out_far = [], []
     for pl in players:
         if re.search(r"\bout\b|doubtful|missed", str(pl.get("status") or ""), re.I):
             continue
@@ -119,6 +119,12 @@ def pick_bets(players, stats_meta, weights, curves, floors, min_opp_games, lines
             chance = p_over_model if over else 1 - p_over_model
             ref = mkt_over if over else 1 - mkt_over
             edge = chance - ref
+            if edge > max_edge:
+                # the books see role and minutes first; a gap this wide is this model missing
+                # something, not an edge, so it is recorded as a disagreement and not bet
+                out_far.append(dict(player=pl["name"], stat=key, label=stats_meta[key]["label"], line=line,
+                                    side="over" if over else "under", chance=round(chance, 4), ref=round(ref, 4)))
+                continue
             if edge < min_edge or got >= cap_per_player:
                 continue
             got += 1
@@ -126,7 +132,7 @@ def pick_bets(players, stats_meta, weights, curves, floors, min_opp_games, lines
                             stat=key, label=stats_meta[key]["label"], line=line, side="over" if over else "under",
                             chance=chance, ref=ref, edge=edge, proj=x["proj"], books=posted["books"],
                             usual=x["base"] * weights[key]["a"]))
-    return sorted(out, key=lambda b: -b["edge"])
+    return sorted(out, key=lambda b: -b["edge"]), out_far
 
 
 def calibration(curves, proj, actual, mults=(0.6, 0.8, 1.0, 1.25, 1.6)):

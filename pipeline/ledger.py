@@ -41,7 +41,7 @@ def record(ledger, sport, games, now, per_game=3):
                                time=g["time"], date=str(tip.tz_convert("America/New_York").date()),
                                week=g.get("week"), season=g.get("season"),
                                player_id=b["player_id"], player=b["player"], team=b["team"], opp=b["opp"],
-                               stat=b["stat"], label=b["label"], line=b["line"], side=b["side"],
+                               stat=b["stat"], label=b["label"], line=b["line"], side=b["side"], books=b.get("books"), ref=b.get("ref"),
                                chance=round(b["chance"], 4), edge=round(b["edge"], 4), proj=round(b["proj"], 2),
                                status="open", actual=None, logged=now.strftime("%Y-%m-%dT%H:%M:%SZ")))
             added += 1

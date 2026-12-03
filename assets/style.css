@@ -294,3 +294,5 @@ main { gap: 16px; }
 .progress span { display: block; height: 100%; background: var(--accent); }
 .recrow { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 10px; padding: 8px 2px; border-top: 1px solid var(--line); }
 .recrow .num { font-weight: 700; }
+.fardet { margin-top: 12px; }
+.fardet > summary { font-size: 13px; color: var(--muted); font-weight: 600; }

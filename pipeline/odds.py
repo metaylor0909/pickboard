@@ -159,6 +159,7 @@ def prop_lines(props_by_event):
 
     raw = collections.defaultdict(list)
     for ev in (props_by_event or {}).values():
+        game = (norm(ev.get("away_team") or ""), norm(ev.get("home_team") or ""))
         for bk in (ev.get("bookmakers") or []):
             for mk in (bk.get("markets") or []):
                 sides = collections.defaultdict(dict)
@@ -175,10 +176,10 @@ def prop_lines(props_by_event):
                         continue
                     if p is None:
                         continue
-                    raw[(who, mk["key"])].append((point, p, bk.get("key")))
+                    raw[(game, who, mk["key"])].append((point, p, bk.get("key")))
 
-    out = {}
-    for key, rows in raw.items():
+    out = collections.defaultdict(dict)
+    for (game, who, market), rows in raw.items():
         counts = collections.Counter(r[0] for r in rows)
         point = counts.most_common(1)[0][0]
         at = [r for r in rows if r[0] == point]
@@ -186,5 +187,5 @@ def prop_lines(props_by_event):
             continue
         tw = sum(SHARP_W.get(b, 0.1) for _, _, b in at)
         p = sum(SHARP_W.get(b, 0.1) * pr for _, pr, b in at) / tw
-        out[key] = dict(point=point, p_over=round(float(p), 4), books=len(at))
-    return out
+        out[game][(who, market)] = dict(point=point, p_over=round(float(p), 4), books=len(at))
+    return dict(out)

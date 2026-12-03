@@ -508,10 +508,19 @@
     var sb = scoreBox(G);
     if (sb) out.push(sb);
     var bets = G.bets || [];
+    var far = (G.s && G.s.far_from_market) || [];
     out.push(h('section', { class: 'panel' }, h('h3', null, 'Best bets'),
       bets.length ? h('div', { class: 'bets' }, bets.slice(0, 5).map(function (b, i) { return betRow(b, i + 1); }))
         : h('p', { class: 'empty-line' }, noLines(G) ? 'No posted prop lines are loaded for this game, so there is nothing to bet against yet. Open a player below and type the bet365 line to get its chance.'
-          : 'Nothing clears the bar in this game. The stats and the market agree, which is the usual case.')));
+          : 'Nothing clears the bar in this game. The stats and the market agree, which is the usual case.'),
+      far.length ? h('details', { class: 'fardet' }, h('summary', null, far.length + ' where the model is far from the books'),
+        h('div', { class: 'rows' }, far.slice(0, 8).map(function (x) {
+          return h('div', { class: 'recrow' },
+            h('span', { class: 'row-main' }, h('span', { class: 'row-title' }, x.player + ' ' + x.side + ' ' + x.line + ' ' + x.label),
+              h('span', { class: 'row-sub' }, 'books ' + fmtPct(x.ref) + ' \u00b7 stats ' + fmtPct(x.chance))),
+            h('span', { class: 'tag warn' }, 'Not a bet'));
+        })),
+        h('p', { class: 'fine' }, 'Gaps this wide are almost always the model missing something the books already know, usually how much of a missing star\u2019s workload one player absorbs. They are shown for transparency and deliberately left out of the bets.')) : null));
 
     var lineCards = ['ml', 'spread', 'total'].map(function (type) {
       return G.picks.filter(function (p) { return p.type === type; }).sort(function (a, b) { return a.side - b.side; });
