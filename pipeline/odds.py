@@ -40,7 +40,7 @@ def tennis_keys(key, budget):
     return [s["key"] for s in sports if s.get("group") == "Tennis" and s.get("active") and not s.get("has_outrights")]
 
 
-def propline_props(sport, key, now, horizon_h=14):
+def propline_props(sport, key, now, horizon_h=120):
     """Every player prop for a sport in one request. PropLine mirrors The Odds API's shape and
     bills per request rather than per market, so one call covers the whole slate."""
     if sport not in PROP_MARKETS or not SPORT_KEYS.get(sport):
@@ -104,6 +104,7 @@ def refresh(sport, key, prev, budget, now, has_game_soon, n_sports_active, want_
     if want_props and sport in PROP_MARKETS and propline_key:
         try:
             got = propline_props(sport, propline_key, now)
+            got = compact_props(got, events) if got else got
             if got:
                 doc["props"] = got
                 doc["props_fetched_at"] = now.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -220,6 +221,85 @@ def devig2(q1, q2):
 SHARP_W = {"pinnacle": 0.5, "circasports": 0.2, "betonlineag": 0.1, "lowvig": 0.1}
 
 
+def _am(p):
+    """A fair American price for a probability, carrying no margin."""
+    p = min(max(float(p), 0.001), 0.999)
+    return -round(100 * p / (1 - p)) if p >= 0.5 else round(100 * (1 - p) / p)
+
+
+def compact_props(props_by_event, events):
+    """Shrink the prop payload to what the page actually needs.
+
+    A per-request feed returns every book's every price, which came to 23MB for a single night --
+    downloaded in full by a phone on the game list. The page only ever shows the market's blended
+    chance, so the books are collapsed here into one synthetic consensus book holding the agreed
+    line at its no-vig price. The shape stays the one the page already parses, and the result is
+    re-keyed onto the matching odds-feed event id, because a props feed numbers its own games and
+    the page looks them up by the id the odds feed gave.
+    """
+    import collections, re
+
+    def norm(s):
+        # the same normalisation prop_lines uses, so a game matches in both places or neither
+        s = re.sub(r"[^a-z ]", "", str(s).lower().replace("-", " "))
+        s = re.sub(r"\b(jr|sr|ii|iii|iv|v)\b", "", s)
+        return re.sub(r"\s+", " ", s).strip()
+
+    by_teams = {}
+    for e in (events or []):
+        by_teams[(norm(e.get("away_team") or ""), norm(e.get("home_team") or ""))] = e
+
+    out = {}
+    for ev in (props_by_event or {}).values():
+        key = (norm(ev.get("away_team") or ""), norm(ev.get("home_team") or ""))
+        target = by_teams.get(key)
+        if not target:
+            continue                      # no game to hang it on, so the page could never show it
+        agg = collections.defaultdict(list)
+        books = collections.defaultdict(set)
+        for bk in (ev.get("bookmakers") or []):
+            for mk in (bk.get("markets") or []):
+                sides = collections.defaultdict(dict)
+                for o in (mk.get("outcomes") or []):
+                    if o.get("description") is None or o.get("point") is None:
+                        continue
+                    sides[(o["description"], float(o["point"]))][o.get("name")] = o.get("price")
+                for (who, point), pr in sides.items():
+                    if "Over" not in pr or "Under" not in pr:
+                        continue
+                    try:
+                        pv = devig2(1 / _dec(pr["Over"]), 1 / _dec(pr["Under"]))
+                    except Exception:
+                        continue
+                    if pv is None:
+                        continue
+                    agg[(mk["key"], who, point)].append(pv)
+                    books[(mk["key"], who)].add(bk.get("key"))
+        # keep the line the most books post, and blend their no-vig chances for it
+        best = {}
+        for (market, who, point), ps in agg.items():
+            cur = best.get((market, who))
+            if cur is None or len(ps) > cur[1]:
+                best[(market, who)] = (point, len(ps), sum(ps) / len(ps))
+        markets = collections.defaultdict(list)
+        for (market, who), (point, n, pv) in best.items():
+            # n is how many books posted this exact number, which is what the page reports
+            markets[market].append({"name": "Over", "description": who, "point": point, "price": _am(pv), "n_books": n})
+            markets[market].append({"name": "Under", "description": who, "point": point, "price": _am(1 - pv), "n_books": n})
+        if not markets:
+            continue
+        n_books = max((len(v) for v in books.values()), default=0)
+        out[target["id"]] = {
+            "id": target["id"],
+            "sport_key": ev.get("sport_key") or target.get("sport_key"),
+            "commence_time": target.get("commence_time") or ev.get("commence_time"),
+            "away_team": target.get("away_team"), "home_team": target.get("home_team"),
+            "bookmakers": [{"key": "consensus", "title": "Consensus of %d books" % n_books, "n_books": n_books,
+                            "markets": [{"key": k, "outcomes": v} for k, v in markets.items()]}],
+        }
+    return out
+
+
 def prop_lines(props_by_event):
     """{(normalised player, market key): {point, p_over, books}} from the posted prop markets.
     The point kept is the one the most books agree on, and p_over is their blended no-vig chance."""
@@ -240,6 +320,8 @@ def prop_lines(props_by_event):
                     if o.get("description") is None or o.get("point") is None:
                         continue
                     sides[(norm(o["description"]), float(o["point"]))][o.get("name")] = o.get("price")
+                    if o.get("n_books"):
+                        sides[(norm(o["description"]), float(o["point"]))]["n"] = int(o["n_books"])
                 for (who, point), pr in sides.items():
                     if "Over" not in pr or "Under" not in pr:
                         continue
@@ -249,16 +331,22 @@ def prop_lines(props_by_event):
                         continue
                     if p is None:
                         continue
-                    raw[(game, who, mk["key"])].append((point, p, bk.get("key")))
+                    raw[(game, who, mk["key"])].append((point, p, bk.get("key"), int(pr.get("n") or bk.get("n_books") or 1)))
 
     out = collections.defaultdict(dict)
     for (game, who, market), rows in raw.items():
         counts = collections.Counter(r[0] for r in rows)
         point = counts.most_common(1)[0][0]
         at = [r for r in rows if r[0] == point]
-        if len(at) < 2:
+        # a consensus entry is already the blend of many books, so it stands on its own; anything
+        # else needs a second book agreeing on the same number before it is worth trusting
+        # a consensus entry is already the blend of many books, but it only stands on its own if it
+        # rests on at least two of them -- the same bar a raw feed has to clear
+        pre = [r for r in at if r[2] == "consensus" and r[3] >= 2]
+        if len(at) < 2 and not pre:
             continue
-        tw = sum(SHARP_W.get(b, 0.1) for _, _, b in at)
-        p = sum(SHARP_W.get(b, 0.1) * pr for _, pr, b in at) / tw
-        out[game][(who, market)] = dict(point=point, p_over=round(float(p), 4), books=len(at))
+        tw = sum(SHARP_W.get(b, 0.1) for _, _, b, _ in at)
+        p = sum(SHARP_W.get(b, 0.1) * pr for _, pr, b, _ in at) / tw
+        n = max(sum(nb for _, _, _, nb in pre), len(at)) if pre else len(at)
+        out[game][(who, market)] = dict(point=point, p_over=round(float(p), 4), books=n)
     return dict(out)
