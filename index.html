@@ -2,12 +2,11 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#0b0f14">
 <title>Pick Board</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Public+Sans:wght@400;500;600;700&family=Saira+Condensed:wght@600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="assets/style.css">
 </head>
 <body>
@@ -20,15 +19,16 @@
     <form id="searchForm" role="search">
       <label class="sr" for="q">Find a matchup</label>
       <div class="searchbox">
-        <input type="search" id="q" placeholder="Jaguars vs Texans" autocomplete="off">
-        <button type="submit" class="primary">Find</button>
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+          <circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path>
+        </svg>
+        <input type="search" id="q" placeholder="Search a matchup" autocomplete="off" enterkeyhint="search">
+        <button type="submit" class="find">Find</button>
       </div>
     </form>
   </div>
-</header>
 
-<main class="wrap">
-  <div class="controls">
+  <div id="controls">
     <div class="seg" id="sports" role="tablist" aria-label="Sport">
       <button type="button" role="tab" data-sport="nfl">NFL</button>
       <button type="button" role="tab" data-sport="nba">NBA</button>
@@ -37,12 +37,60 @@
     </div>
     <div class="datestrip" id="dates" aria-label="Dates with games"></div>
   </div>
-  <div id="notice"></div>
-  <div id="view"></div>
+</header>
 
-  <details class="ref">
-    <summary>Settings and how it works</summary>
-    <div class="ref-in">
+<nav class="tabbar" id="tabs" aria-label="Sections">
+  <button type="button" data-tab="games" aria-current="page">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"></rect><path d="M3 10h18M9 4v16"></path></svg>
+    Games
+  </button>
+  <button type="button" data-tab="bets">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15l4.5-5 3.5 3.5L20 6"></path><path d="M15 6h5v5"></path></svg>
+    Best bets
+  </button>
+  <button type="button" data-tab="record">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V10M12 20V4M19 20v-6"></path></svg>
+    Record
+  </button>
+  <button type="button" data-tab="about">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"></circle><path d="M12 11v5M12 8h.01"></path></svg>
+    About
+  </button>
+</nav>
+
+<main class="wrap">
+  <div id="notice"></div>
+
+  <section id="tabGames">
+    <div id="view"></div>
+  </section>
+
+  <section id="tabBets" hidden>
+    <div id="betsView"></div>
+  </section>
+
+  <section id="tabRecord" hidden>
+    <h2 class="sec">Its record on these bets</h2>
+    <div class="panel">
+      <div id="record"></div>
+      <p class="fine">Written down before each game, graded against the box score after. Voided if the player does not appear.</p>
+    </div>
+
+    <h2 class="sec">Correcting against the books</h2>
+    <div class="panel">
+      <div id="calib"></div>
+      <p class="fine">This model reads lower than the books on every stat. That is its own bias, not an edge, so it is measured and subtracted before any bet is chosen.</p>
+    </div>
+
+    <h2 class="sec">How it has tested</h2>
+    <div class="panel">
+      <div id="backtest"></div>
+    </div>
+  </section>
+
+  <section id="tabAbout" hidden>
+    <h2 class="sec">Settings</h2>
+    <div class="panel">
       <form id="setupForm">
         <div class="formgrid">
           <div class="field">
@@ -57,7 +105,7 @@
               <option value="0.5">Half Kelly (aggressive)</option>
             </select>
           </div>
-          <div class="field">
+          <div class="field full">
             <label for="date">Jump to a date</label>
             <input type="date" id="date">
           </div>
@@ -68,51 +116,46 @@
           <span id="saved" class="fine" aria-live="polite"></span>
         </div>
       </form>
-      <div id="datastate" class="datastate"></div>
-
-      <div class="method">
-        <div>
-          <h3>Where the numbers come from</h3>
-          <p>Each player starts from his own recent workload and long-run efficiency. That is then moved by how much the opposing defense allows to his position, measured against what those opponents usually produce, and by who is ruled out &mdash; the minutes, carries and targets a missing player would have taken go to someone, and the size of that lift is measured from past games. For NBA points, assists and points-rebounds-assists that lift is now scaled by how big the player&rsquo;s own role already is, because scoring and ball-handling shift toward the busiest players when a teammate sits. It is deliberately not applied to rebounds or threes, where it made the test seasons worse &mdash; rebounds go to whoever is on the floor. The projection also carries how fast the opponent plays.</p>
-        </div>
-        <div>
-          <h3>Chance, not a projection</h3>
-          <p>A projection is an average and a betting line sits near the middle outcome, so a projection above the line does not by itself make the over a good bet. Each projection is turned into a chance using how real results have spread around past projections of the same size.</p>
-        </div>
-        <div>
-          <h3>What counts as a bet</h3>
-          <p>Two kinds, and both need a line the books actually post. A <strong>stats edge</strong> is where the model&rsquo;s chance for a posted prop line beats the chance the books themselves imply for it, once their margin is stripped out. A <strong>price edge</strong> is where one book&rsquo;s price on a game line beats the fair price blended across books. Without a posted line there is no bet: a projection compared with a number nobody offers proves nothing. Posted prop lines have to be loaded from an odds feed, and how many arrive depends on which feed is connected. On the free odds allowance one credit buys one market for one game, which is less than a full slate costs, so the allowance is spent once a day on the games that are still a few hours out &mdash; prices fetched for a game about to tip expire before they are any use. A feed that charges per request rather than per market covers every game instead.</p>
-        </div>
-        <div>
-          <h3>Projected score</h3>
-          <p>From opponent-adjusted scoring. An NFL team is docked points when its starting quarterback is ruled out, which is what that cost teams in past games. No NBA adjustment is applied, because teams missing a big share of their usual scoring did not score measurably worse against this rating &mdash; a limit of the measure rather than proof it does not matter. The score is shown next to what the betting line implies, and where they disagree the line is the better guide: this model has never beaten a closing spread, so it is context only, not a reason to bet a side or total.</p>
-        </div>
-        <div class="full">
-          <h3>Correcting against the books</h3>
-          <div id="calib"></div>
-          <p>Left alone this model reads lower than the sportsbooks on every stat, which showed up as a list of bets that were all unders. A standing gap like that is the model&rsquo;s own bias, not an edge, so it is measured against posted lines and subtracted before any bet is chosen. It is worth being blunt about what that implies: once a correction this size is needed, most of what remains is noise, and a real edge against a market with eight books in it is rare.</p>
-        </div>
-        <div class="full">
-          <h3>Its record on these bets</h3>
-          <div id="record"></div>
-          <p>Every bet shown here is written down before the game and graded against the box score afterwards. A bet is voided if the player does not appear. This is a check on the model, not a trainer for it: the projections are fitted on tens of thousands of past games, so a few hundred graded bets cannot retrain them. What the record can do is show whether the stated chances hold up, and that is worth acting on once there are enough of them.</p>
-        </div>
-        <div class="full">
-          <h3>How it has tested</h3>
-          <div id="backtest"></div>
-        </div>
-        <div class="full">
-          <h3>What it cannot do</h3>
-          <p>These are estimates and no pick is a sure thing. The projections have been checked against game results, not against sportsbook prop lines, so they show which outcomes are likelier, not that betting them makes money. In the NFL the absence lift is still spread evenly across everyone in a role, so a true feature back is treated like a committee: the role-size term that works in the NBA was fitted here too and left out on purpose, because its coefficients ran into their limits on every stat, which is an unstable fit rather than a finding. Short weeks and extra rest were fitted for the NFL and left out for the same reason: the effect came out positive on passing and negative on rushing and never improved the test seasons, so the rest days are shown as information and are not in the number. NBA back-to-backs measured at essentially zero and are kept only so the number is visible. A backup quarterback&rsquo;s effect on his receivers is not modelled. Late scratches, role changes and weather are not in the stats until the next update. A standard &minus;110 bet has to win 52.4% of the time just to break even.</p>
-        </div>
-      </div>
     </div>
-  </details>
+
+    <h2 class="sec">Data</h2>
+    <div class="panel"><div id="datastate" class="datastate"></div></div>
+
+    <h2 class="sec">Where the numbers come from</h2>
+    <div class="panel">
+      <p class="fine">Each player starts from his own recent workload and long-run efficiency. That is then moved by how much the opposing defense allows to his position, measured against what those opponents usually produce, and by who is ruled out &mdash; the minutes, carries and targets a missing player would have taken go to someone, and the size of that lift is measured from past games. For NBA points, assists and points-rebounds-assists that lift is scaled by how big the player&rsquo;s own role already is, because scoring and ball-handling shift toward the busiest players when a teammate sits. It is deliberately not applied to rebounds or threes, where it made the test seasons worse &mdash; rebounds go to whoever is on the floor. The projection also carries how fast the opponent plays.</p>
+      <p class="fine">A projection is an average and a betting line sits near the middle outcome, so a projection above the line does not by itself make the over a good bet. Each projection is turned into a chance using how real results have spread around past projections of the same size.</p>
+    </div>
+
+    <h2 class="sec">What counts as a bet</h2>
+    <div class="panel">
+      <p class="fine">Two kinds, and both need a line the books actually post. A <strong>stats edge</strong> is where the model&rsquo;s chance for a posted prop line beats the chance the books themselves imply for it, once their margin is stripped out. A <strong>price edge</strong> is where one book&rsquo;s price on a game line beats the fair price blended across books. Without a posted line there is no bet: a projection compared with a number nobody offers proves nothing.</p>
+      <p class="fine">On the free odds allowance one credit buys one market for one game, which is less than a full slate costs, so the allowance is spent once a day on the games that are still a few hours out &mdash; prices fetched for a game about to tip expire before they are any use. A feed that charges per request rather than per market covers every game instead.</p>
+    </div>
+
+    <h2 class="sec">Projected score</h2>
+    <div class="panel">
+      <p class="fine">From opponent-adjusted scoring. An NFL team is docked points when its starting quarterback is ruled out, which is what that cost teams in past games. No NBA adjustment is applied, because teams missing a big share of their usual scoring did not score measurably worse against this rating &mdash; a limit of the measure rather than proof it does not matter. The score is shown next to what the betting line implies, and where they disagree the line is the better guide: this model has never beaten a closing spread, so it is context only, not a reason to bet a side or total.</p>
+    </div>
+
+    <h2 class="sec">Reading the record</h2>
+    <div class="panel">
+      <p class="fine">Every bet is written down before the game and graded against the box score afterwards. This is a check on the model, not a trainer for it: the projections are fitted on tens of thousands of past games, so a few hundred graded bets cannot retrain them. What the record can do is show whether the stated chances hold up, and that is worth acting on once there are enough of them.</p>
+      <p class="fine">The correction against the books matters for the same reason. Left alone this model reads lower than the sportsbooks on every stat, which showed up as a list of bets that were all unders. A standing gap like that is bias, not an edge. It is worth being blunt about what that implies: once a correction this size is needed, most of what remains is noise, and a real edge against a market with eight books in it is rare.</p>
+    </div>
+
+    <h2 class="sec">What it cannot do</h2>
+    <div class="panel">
+      <p class="fine">These are estimates and no pick is a sure thing. The projections have been checked against game results, not against sportsbook prop lines, so they show which outcomes are likelier, not that betting them makes money.</p>
+      <p class="fine">In the NFL the absence lift is spread evenly across everyone in a role, so a true feature back is treated like a committee: the role-size term that works in the NBA was fitted here too and left out on purpose, because its coefficients ran into their limits on every stat, which is an unstable fit rather than a finding. Short weeks and extra rest were fitted for the NFL and left out for the same reason: the effect came out positive on passing and negative on rushing and never improved the test seasons, so the rest days are shown as information and are not in the number. NBA back-to-backs measured at essentially zero and are kept only so the number is visible.</p>
+      <p class="fine">A backup quarterback&rsquo;s effect on his receivers is not modelled. Late scratches, role changes and weather are not in the stats until the next update. A standard &minus;110 bet has to win 52.4% of the time just to break even.</p>
+    </div>
+  </section>
 </main>
 
 <footer class="foot">
   <div class="wrap">
-    <p><strong>21+.</strong> For information and entertainment only. Never bet more than you can afford to lose.</p>
+    <p><b>21+.</b> For information and entertainment only. Never bet more than you can afford to lose.</p>
     <p>Gambling problem? Indiana: 1-800-9-WITH-IT (1-800-994-8448). National: 1-800-GAMBLER.</p>
   </div>
 </footer>

@@ -26,7 +26,7 @@
   function pad(n) { return n < 10 ? '0' + n : '' + n; }
   function dateStr(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
 
-  var st = { sport: 'nfl', date: dateStr(new Date()), docs: {}, odds: {}, meta: null, prepared: {}, loading: true, error: null,
+  var st = { tab: 'games', sport: 'nfl', date: dateStr(new Date()), docs: {}, odds: {}, meta: null, prepared: {}, loading: true, error: null,
     gameId: null, search: null, teamTab: 0, statSel: {}, showAllPlayers: false, open: {}, autoDate: true };
 
   /* ---------- tiny DOM helpers ---------- */
@@ -282,19 +282,22 @@
       append(out, digits && !(n >= 100) ? h('span', { class: 'hint' }, 'American odds are 100 or higher, such as 110 or 250.') : b365Line(p));
     });
     out = h('div', { class: 'b365-out', 'aria-live': 'polite' }, b365Line(p));
-    return h('div', { class: 'b365' }, h('label', { for: 'b365-' + sid }, 'Your bet365 price'), entry, out);
+    var block = h('div', { class: 'b365' }, h('label', { class: 'b365label', for: 'b365-' + sid }, 'Your bet365 price'), entry, out);
+    // a price already typed stays open; the rest fold away so a game page is not a wall of inputs
+    return ent ? block : toggle('b365t-' + sid, function () { return [block]; }, 'Check your bet365 price');
   }
 
   /* ---------- expanding bet row ---------- */
-  function toggle(key, body) {
+  function toggle(key, body, label) {
+    var shut = label || 'Why', open = label ? 'Hide' : 'Hide detail';
     var openNow = !!st.open[key];
     var wrap = h('div', { class: 'detail' + (openNow ? '' : ' hid') });
     if (openNow) append(wrap, body());
-    var btn = h('button', { class: 'whybtn', type: 'button', 'aria-expanded': openNow ? 'true' : 'false' }, openNow ? 'Hide detail' : 'Why');
+    var btn = h('button', { class: 'whybtn', type: 'button', 'aria-expanded': openNow ? 'true' : 'false' }, openNow ? open : shut);
     btn.addEventListener('click', function () {
       var now = !st.open[key];
       st.open[key] = now;
-      btn.textContent = now ? 'Hide detail' : 'Why';
+      btn.textContent = now ? open : shut;
       btn.setAttribute('aria-expanded', now ? 'true' : 'false');
       wrap.className = 'detail' + (now ? '' : ' hid');
       wrap.textContent = '';
@@ -305,21 +308,22 @@
   function betRow(b, rank) {
     var num = b.kind === 'stats' ? fmtPct(b.chance) : fmtEV(b.ev);
     var numSub = b.kind === 'stats' ? 'to hit' : 'value';
-    var edgeChip = b.kind === 'stats' ? fmtPP(b.edge) + ' vs market' : 'Price';
-    var chip = h('span', { class: 'chip good sm' }, edgeChip);
     return h('article', { class: 'bet' },
       h('div', { class: 'bet-top' },
         rank ? h('span', { class: 'rank' }, rank) : null,
-        h('div', { class: 'bet-main' }, h('span', { class: 'bet-title' }, b.title), h('span', { class: 'row-sub' }, b.sub)),
-        h('div', { class: 'bet-num' }, h('span', { class: 'pct' }, num), h('span', { class: 'row-sub' }, numSub)),
-        chip),
+        h('div', { class: 'bet-main' },
+          h('span', { class: 'bet-title' }, b.title),
+          h('span', { class: 'row-sub' }, b.sub)),
+        h('div', { class: 'bet-num' },
+          h('span', { class: 'pct' }, num),
+          h('span', { class: 'row-sub' }, numSub))),
       toggle('bet' + b.id, function () {
         if (b.kind === 'stats') {
           var r = b.row;
           return [h('p', { class: 'lean-why' }, why(r)),
             h('p', { class: 'fine' }, b.refLabel + '. Projects ' + fmtNum(r.x.proj) + ', against ' + fmtNum(r.usual) + ' before the matchup.'),
             h('p', { class: 'fine' }, 'Last games: ' + r.x.last5.join(', ') + '.'),
-            h('button', { class: 'ghost', type: 'button', onclick: function () { openPlayer(r); } }, 'Open ' + r.pl.name)];
+            h('p', null, h('button', { class: 'ghost', type: 'button', onclick: function () { openPlayer(r); } }, 'Open ' + r.pl.name))];
         }
         return [h('p', { class: 'fine' }, b.refLabel + '. Best price ' + fmtAm(b.pick.best.am) + ' at ' + b.pick.best.title + ', worth ' + fmtEV(b.ev) + ' against that fair price.'),
           b365Block(b.pick)];
@@ -327,13 +331,6 @@
   }
 
   /* ---------- slate ---------- */
-  function topBetLine(G) {
-    var b = (G.bets || [])[0];
-    if (!b) return h('span', { class: 'row-sub' }, 'No clear edge');
-    return h('span', { class: 'gc-bet' },
-      h('span', { class: 'gc-bet-title' }, b.title),
-      h('span', { class: 'chip good sm' }, b.kind === 'stats' ? fmtPct(b.chance) : fmtEV(b.ev)));
-  }
   function lineText(G) {
     var sps = G.picks.filter(function (p) { return p.type === 'spread'; });
     var sp = sps.filter(function (p) { return p.side === (p.point < 0 ? 1 : 0); })[0] || sps[0];
@@ -341,25 +338,51 @@
     var bits = [];
     if (sp) bits.push(sp.title);
     if (to) bits.push('o/u ' + to.point);
-    return bits.join(' · ');
+    return bits.join(' \u00b7 ');
   }
-  function gameCard(G) {
-    var n = (G.bets || []).length;
-    return h('button', { class: 'gamecard', type: 'button', onclick: function () { openGame(G.id); } },
-      h('span', { class: 'gc-head' },
-        h('span', { class: 'gc-teams' }, short(G.away) + (st.sport === 'tennis' ? ' vs ' : ' @ ') + short(G.home)),
-        h('span', { class: 'row-sub' }, fmtClock(G.time))),
-      h('span', { class: 'row-sub' }, lineText(G) || 'No line yet'),
-      topBetLine(G),
-      h('span', { class: 'gc-foot' }, n ? n + (n === 1 ? ' bet' : ' bets') + ' \u00b7 tap for all'
-        : noLines(G) ? 'no prop lines loaded' : 'tap for detail'));
+  function allBets() {
+    /* every bet on the slate, strongest first, one per player */
+    var all = [];
+    slateGames().forEach(function (G) { (G.bets || []).forEach(function (b) { all.push(b); }); });
+    all.sort(function (x, y) { return y.score - x.score; });
+    return capPerPlayer(all, 1);
+  }
+  function spreadFor(G, side) {
+    /* The market carries one number, the home handicap, with both sides hung off it.
+       The away side is its mirror, which is how a book prints the pair. */
+    var sp = G.picks.filter(function (p) { return p.type === 'spread' && p.point != null; })[0];
+    if (!sp) return null;
+    var v = side === 1 ? sp.point : -sp.point;
+    if (!v) return 'PK';
+    return (v > 0 ? '+' : '\u2212') + Math.abs(v);
+  }
+  function totalFor(G) {
+    var to = G.picks.filter(function (p) { return p.type === 'total' && p.point != null; })[0];
+    return to ? 'o/u ' + to.point : null;
+  }
+  function gameRow(G) {
+    /* One line per game, laid out the way a book prints it: each side with its own number,
+       the total underneath. The right cell carries the only thing worth scanning for -- whether
+       this game has an edge -- and stays empty when it does not, so the ones that do stand out. */
+    var bets = G.bets || [], top = bets[0], tot = totalFor(G);
+    var right = [h('span', { class: 'gr-time' }, fmtClock(G.time))];
+    if (tot) right.push(h('span', { class: 'gr-tot' }, tot));
+    if (top) right.push(h('span', { class: 'gr-edge' },
+      (top.kind === 'stats' ? fmtPct(top.chance) : fmtEV(top.ev)) + (bets.length > 1 ? ' \u00b7 ' + bets.length : '')));
+    return h('button', { class: 'gamerow', type: 'button', onclick: function () { openGame(G.id); } },
+      h('span', { class: 'gr-teams' },
+        h('span', { class: 'gr-team' }, h('span', { class: 'nm' }, short(G.away)),
+          h('span', { class: 'sp' }, spreadFor(G, 0) || '')),
+        h('span', { class: 'gr-team' }, h('span', { class: 'nm' }, short(G.home)),
+          h('span', { class: 'sp' }, spreadFor(G, 1) || ''))),
+      h('span', { class: 'gr-right' }, right));
   }
   function statusLine() {
     var p = cur(), doc = st.docs[st.sport], n = slateGames().length;
     var bits = [n + (n === 1 ? ' game' : ' games')];
-    if (doc) bits.push('stats through ' + (doc.through_week ? 'Week ' + doc.through_week : fmtDay(doc.through_date)));
+    if (doc) bits.push('stats to ' + (doc.through_week ? 'wk ' + doc.through_week : fmtDay(doc.through_date)));
     if (p.oddsSource) bits.push((p.oddsSource === 'the-odds-api' ? p.nBooks + ' books' : 'one line source') + ', ' + ago(p.oddsAt));
-    return h('div', { class: 'status' }, h('span', { class: 'status-text' }, bits.join(' · ')));
+    return h('div', { class: 'status' }, bits.join(' \u00b7 '));
   }
   function emptyState() {
     var p = cur(), box = h('div', { class: 'empty' }, h('h3', null, 'No ' + SPORTS[st.sport] + ' games on ' + fmtDay(st.date)));
@@ -370,20 +393,36 @@
     return box;
   }
   function renderSlate() {
-    var games = slateGames(), out = [statusLine()];
+    var games = slateGames(), out = [];
     if (st.error) out.push(h('div', { class: 'notice bad' }, st.error));
     if (!games.length) { out.push(emptyState()); return out; }
-    out.push(h('div', { class: 'gamegrid' }, games.map(gameCard)));
-    var all = [];
-    games.forEach(function (G) { (G.bets || []).forEach(function (b) { all.push({ b: b, G: G }); }); });
-    all.sort(function (x, y) { return y.b.score - x.b.score; });
-    all = capPerPlayer(all.map(function (x) { return x.b; }), 1).map(function (b) { return { b: b }; });
-    out.push(h('section', { class: 'panel' }, h('h3', null, 'Best bets tonight'),
-      h('p', { class: 'panel-sub' }, all.length ? 'Across every game, strongest first. Every bet is at a line the books actually post.' : null),
-      all.length ? h('div', { class: 'bets' }, all.slice(0, 6).map(function (x, i) { return betRow(x.b, i + 1); }))
-        : h('p', { class: 'empty-line' }, games.some(noLines)
-          ? 'Posted prop lines have not loaded for these games. The free Odds API plan buys only a handful of lines per refresh, so most games have none. Open any game and type the bet365 line on a player to get its chance straight away.'
-          : 'Nothing clears the bar tonight. The stats and the market agree, which is the usual case.')));
+    var bets = allBets();
+    if (bets.length) {
+      out.push(h('h2', { class: 'sec' }, 'Top bet', h('span', { class: 'n' }, bets.length + ' today')));
+      out.push(h('div', { class: 'bets' }, [betRow(bets[0], 1)]));
+      if (bets.length > 1) out.push(h('p', { class: 'status' },
+        h('button', { class: 'ghost', type: 'button', onclick: function () { setTab('bets'); } }, 'See all ' + bets.length + ' bets')));
+    }
+    out.push(h('h2', { class: 'sec' }, 'Games', h('span', { class: 'n' }, games.length)));
+    out.push(h('div', { class: 'games' }, games.map(gameRow)));
+    out.push(statusLine());
+    return out;
+  }
+  function renderBets() {
+    var games = slateGames(), out = [];
+    if (!games.length) return [emptyState()];
+    var bets = allBets();
+    out.push(h('h2', { class: 'sec' }, 'Best bets \u00b7 ' + fmtDay(st.date)));
+    if (!bets.length) {
+      out.push(h('div', { class: 'empty' },
+        h('h3', null, games.some(noLines) ? 'No posted lines loaded' : 'Nothing clears the bar'),
+        h('p', null, games.some(noLines)
+          ? 'A bet needs a line the books actually post, and none have loaded for tonight. Open a game and type the bet365 line on a player to get its chance straight away.'
+          : 'The stats and the market agree tonight, which is the usual case.')));
+      return out;
+    }
+    out.push(h('p', { class: 'status' }, 'Strongest first, at lines the books actually post.'));
+    out.push(h('div', { class: 'bets' }, bets.slice(0, 12).map(function (b, i) { return betRow(b, i + 1); })));
     return out;
   }
 
@@ -600,7 +639,10 @@
     if (!s.hits.length) return [h('div', { class: 'empty' }, h('h3', null, 'No ' + SPORTS[st.sport] + ' matchup for “' + s.q + '”'),
       h('p', null, 'Only upcoming games are searchable. Check the spelling, or pick the right sport.'),
       h('button', { class: 'ghost', type: 'button', onclick: function () { st.search = null; $('q').value = ''; render(); } }, 'Back'))];
-    return [h('section', { class: 'panel' }, h('h3', null, 'Matchups for “' + s.q + '”'), h('div', { class: 'gamegrid' }, s.hits.map(gameCard)))];
+    return [h('h2', { class: 'sec' }, 'Matchups for “' + s.q + '”', h('span', { class: 'n' }, s.hits.length)),
+      h('div', { class: 'games' }, s.hits.map(gameRow)),
+      h('p', { class: 'status' }, h('button', { class: 'ghost', type: 'button',
+        onclick: function () { st.search = null; $('q').value = ''; render(); } }, 'Clear search'))];
   }
   function openGame(id) {
     var G = cur().games.filter(function (g) { return g.id === id; })[0];
@@ -742,37 +784,77 @@
     });
   }
 
-  function render() {
+  var TABS = ['games', 'bets', 'record', 'about'];
+  function setTab(t) {
+    if (TABS.indexOf(t) < 0) return;
+    st.tab = t;
+    if (t !== 'games') { st.gameId = null; st.search = null; }
+    window.scrollTo(0, 0);
+    render();
+  }
+
+  function renderChrome() {
     Array.prototype.forEach.call($('sports').children, function (b) {
       var on = b.getAttribute('data-sport') === st.sport;
       b.className = on ? 'on' : ''; b.setAttribute('aria-selected', on ? 'true' : 'false');
     });
-    $('date').value = st.date;
+    Array.prototype.forEach.call($('tabs').children, function (b) {
+      var on = b.getAttribute('data-tab') === st.tab;
+      b.className = on ? 'on' : '';
+      if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+    });
+    // the sport and date pickers only mean anything on the two slate tabs
+    var slateTab = st.tab === 'games' || st.tab === 'bets';
+    $('controls').hidden = !slateTab;
+    TABS.forEach(function (t) {
+      $('tab' + t.charAt(0).toUpperCase() + t.slice(1)).hidden = t !== st.tab;
+    });
     var strip = $('dates'); strip.textContent = '';
-    cur().days.slice(0, 10).forEach(function (d) {
+    cur().days.slice(0, 14).forEach(function (d) {
       append(strip, h('button', { type: 'button', class: d.date === st.date && !st.gameId ? 'on' : null,
         onclick: function () { st.date = d.date; st.autoDate = false; st.gameId = null; st.search = null; render(); } },
-        h('span', null, fmtDay(d.date)), h('span', { class: 'row-sub' }, d.n + (d.n === 1 ? ' game' : ' games'))));
+        h('span', { class: 'd1' }, fmtDay(d.date)),
+        h('span', { class: 'd2' }, d.n + (d.n === 1 ? ' game' : ' games'))));
     });
+  }
+
+  function render() {
+    renderChrome();
+    if ($('date')) $('date').value = st.date;
     var notice = $('notice');
     notice.textContent = '';
-    if (st.meta && st.meta.snapshot) append(notice, h('div', { class: 'notice sample' }, h('strong', null, 'Snapshot. '), 'Real games as of ' + fmtTime(st.meta.updated) + '. This copy does not update itself.'));
-    else if (st.meta && Date.now() - new Date(st.meta.updated).getTime() > 6 * 3600000) append(notice, h('div', { class: 'notice sample' }, h('strong', null, 'Data is ' + ago(st.meta.updated).replace(' ago', '') + ' old. '), 'The scheduled update may have stopped.'));
-    var view = $('view'); view.textContent = '';
-    var G = currentGame();
-    if (st.loading) append(view, h('p', { class: 'empty-line' }, 'Loading…'));
-    else append(view, G ? renderGame(G) : st.search ? renderSearch() : renderSlate());
-    renderBacktest(); renderRecord(); renderCalibration(); renderDataState();
+    if (st.meta && st.meta.snapshot) append(notice, h('div', { class: 'notice' }, h('b', null, 'Snapshot. '), 'Real games as of ' + fmtTime(st.meta.updated) + '. This copy does not update itself.'));
+    else if (st.meta && Date.now() - new Date(st.meta.updated).getTime() > 6 * 3600000) append(notice, h('div', { class: 'notice bad' }, h('b', null, 'Data is ' + ago(st.meta.updated).replace(' ago', '') + ' old. '), 'The scheduled update may have stopped.'));
+
+    if (st.tab === 'games') {
+      var view = $('view'); view.textContent = '';
+      var G = currentGame();
+      if (st.loading) append(view, h('p', { class: 'empty-line' }, 'Loading\u2026'));
+      else append(view, G ? renderGame(G) : st.search ? renderSearch() : renderSlate());
+    } else if (st.tab === 'bets') {
+      var bv = $('betsView'); bv.textContent = '';
+      append(bv, st.loading ? h('p', { class: 'empty-line' }, 'Loading\u2026') : renderBets());
+    } else if (st.tab === 'record') {
+      renderRecord(); renderCalibration(); renderBacktest();
+    } else {
+      renderDataState();
+    }
   }
 
   function init() {
+    $('tabs').addEventListener('click', function (e) {
+      var b = e.target.closest ? e.target.closest('[data-tab]') : null;
+      if (b) setTab(b.getAttribute('data-tab'));
+    });
     $('sports').addEventListener('click', function (e) {
       var s = e.target.getAttribute && e.target.getAttribute('data-sport');
       if (!s || s === st.sport) return;
       $('q').value = ''; st.autoDate = true; st.date = dateStr(new Date()); show(s);
     });
     $('date').addEventListener('change', function (e) { if (e.target.value) { st.date = e.target.value; st.autoDate = false; st.gameId = null; st.search = null; $('q').value = ''; render(); } });
-    $('searchForm').addEventListener('submit', function (e) { e.preventDefault(); runSearch($('q').value); });
+    $('searchForm').addEventListener('submit', function (e) {
+      e.preventDefault(); $('q').blur(); st.tab = 'games'; runSearch($('q').value);
+    });
     $('q').addEventListener('search', function (e) { if (!e.target.value) runSearch(''); });
     $('bankroll').value = settings.bankroll; $('kelly').value = String(settings.kelly);
     $('setupForm').addEventListener('submit', function (e) {
