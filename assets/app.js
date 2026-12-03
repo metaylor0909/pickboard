@@ -380,6 +380,22 @@
     var margin = -sp.point, total = to.point;
     return { home: (total + margin) / 2, away: (total - margin) / 2, margin: margin, total: total };
   }
+  function modelLean(G, m, mk) {
+    /* which way the model differs from the line. Shown because it is asked for, labelled
+       because it has tested worse than the line. */
+    var doc = st.docs[st.sport], bt = doc && doc.backtest && doc.backtest.games;
+    var dm = m.margin - mk.margin, dt = m.total - mk.total, bits = [];
+    if (Math.abs(dm) >= 0.5) bits.push(short(dm > 0 ? G.home : G.away) + ' by ' + Math.abs(dm).toFixed(1) + ' more than the line');
+    if (Math.abs(dt) >= 0.5) bits.push((dt > 0 ? 'over' : 'under') + ' by ' + Math.abs(dt).toFixed(1));
+    if (!bits.length) bits.push('the same as the line');
+    var tested = bt && bt.ats_all && bt.ats_all.hit != null
+      ? 'Tested on ' + bt.ats_all.n + ' past games this side was right ' + fmtPct(bt.ats_all.hit) + ' of the time, against the ' + fmtPct(0.524) + ' needed to break even. Not a pick.'
+      : 'Never tested against a closing spread. Not a pick.';
+    return h('div', { class: 'leanrow' },
+      h('span', { class: 'k' }, 'Model differs'),
+      h('span', null, bits.join(' \u00b7 ')),
+      h('span', { class: 'fine' }, tested));
+  }
   function scoreBox(G) {
     var m = G.s && G.s.model, doc = st.docs[st.sport];
     if (!m) return null;
@@ -404,6 +420,7 @@
           h('span', { class: 'score muted' }, short(G.away) + ' ' + mk.away.toFixed(1) + ' \u2013 ' + mk.home.toFixed(1) + ' ' + short(G.home))) : null),
       h('span', { class: 'statline' }, bits.map(function (b) { return h('span', null, b); })),
       adj.length ? h('span', { class: 'adjnote' }, 'Injury adjustment: ' + adj.join(', ') + '.') : null,
+      mk ? modelLean(G, m, mk) : null,
       (mk && Math.abs(m.margin - mk.margin) >= 4) ? h('span', { class: 'adjnote' }, 'The model and the line disagree by ' + Math.abs(m.margin - mk.margin).toFixed(1) + ' points here. The line is the better guide: this model has never beaten a closing spread.') : null,
       toggle('score' + G.id, function () {
         return h('p', { class: 'fine' }, st.sport === 'nfl' && bt && bt.ats_all && bt.ats_all.hit != null

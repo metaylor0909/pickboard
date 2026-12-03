@@ -296,3 +296,5 @@ main { gap: 16px; }
 .recrow .num { font-weight: 700; }
 .fardet { margin-top: 12px; }
 .fardet > summary { font-size: 13px; color: var(--muted); font-weight: 600; }
+.leanrow { display: flex; flex-direction: column; gap: 2px; padding: 9px 11px; margin-top: 4px; border-left: 3px solid var(--line); background: var(--surface-2); border-radius: 0 7px 7px 0; }
+.leanrow .fine { color: var(--muted); }
