@@ -5,8 +5,9 @@ import pandas as pd
 API = "https://api.the-odds-api.com"
 BOOKS = os.environ.get("ODDS_BOOKS", "draftkings,fanduel,betmgm,betrivers,espnbet,hardrockbet,pinnacle,betonlineag,lowvig,bovada")
 SPORT_KEYS = {"nfl": ["americanfootball_nfl"], "nba": ["basketball_nba"], "mlb": ["baseball_mlb"]}
-PROP_MARKETS = {"nfl": "player_pass_yds,player_rush_yds,player_reception_yds,player_receptions",
-                "nba": "player_points,player_rebounds,player_assists,player_threes,player_points_rebounds_assists"}
+# most-bet first: with few credits, breadth across games beats depth on one game
+PROP_MARKETS = {"nfl": ["player_reception_yds", "player_rush_yds", "player_receptions", "player_pass_yds"],
+                "nba": ["player_points", "player_points_rebounds_assists", "player_rebounds", "player_assists", "player_threes"]}
 
 
 class Budget:
@@ -64,25 +65,32 @@ def refresh(sport, key, prev, budget, now, has_game_soon, n_sports_active, want_
         plast = pd.Timestamp(doc["props_fetched_at"]) if doc.get("props_fetched_at") else None
         every = pd.Timedelta(hours=float(os.environ.get("ODDS_PROPS_EVERY_H", "6")))
         if plast is None or (now - plast) >= every:
-            markets = PROP_MARKETS[sport].split(",")
+            markets = PROP_MARKETS[sport]
             # spend what the month can spare, keeping a reserve for game lines
-            per_day = budget.per_day(now)
-            afford = max(int((per_day * (every / pd.Timedelta(days=1))) * 0.6), 0)
+            afford = max(int(budget.per_day(now) / 3), 1)
             # only games you could still bet: far enough out to act on, close enough to be priced
             soon = sorted([e for e in events if now + pd.Timedelta(minutes=30) < pd.Timestamp(e["commence_time"]) < now + pd.Timedelta(hours=14)],
                           key=lambda e: e["commence_time"])
-            if afford >= len(markets):
-                n_games = max(min(len(soon), afford // len(markets)), 0)
-            else:                       # too thin for every market: keep the headline ones
-                markets = markets[:max(afford, 1)]
-                n_games = 1 if afford else 0
+            # one credit buys one market for one game, so give every game the headline market
+            # before giving any game a second one
+            assign, left = {}, afford
+            for m in markets:
+                for ev in soon:
+                    if left <= 0:
+                        break
+                    assign.setdefault(ev["id"], []).append(m)
+                    left -= 1
+                if left <= 0:
+                    break
             props = dict(doc.get("props") or {})
-            for ev in soon[:n_games]:
+            by_id = {e["id"]: e for e in soon}
+            for eid, mks in assign.items():
+                ev = by_id[eid]
                 try:
-                    props[ev["id"]] = call(f"/v4/sports/{ev['sport_key']}/events/{ev['id']}/odds", key, budget,
-                                           markets=",".join(markets), oddsFormat="american", dateFormat="iso", bookmakers=BOOKS)
+                    props[eid] = call(f"/v4/sports/{ev['sport_key']}/events/{eid}/odds", key, budget,
+                                      markets=",".join(mks), oddsFormat="american", dateFormat="iso", bookmakers=BOOKS)
                 except Exception as e:
-                    print(f"props failed for {ev['id']}: {e}")
+                    print(f"props failed for {eid}: {e}")
             # drop props for games that have started
             # a line for a game already under way is no use, so drop it
             doc["props"] = {k: v for k, v in props.items()
