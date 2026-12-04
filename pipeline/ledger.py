@@ -24,11 +24,25 @@ def load(path):
 
 
 def bet_id(sport, game_id, b):
-    return "|".join([sport, str(game_id), pid(b["player_id"]), b["stat"], str(b["line"]), b["side"]])
+    """One id per position: this player, this stat, this game.
+
+    The line used to be part of it, which meant a line moving between runs minted a new id and the
+    same position was written down again -- three Travis Kelce receiving-yards entries at 41.5,
+    47.5 and 48.5 for one game. That is one bet, not three, and counting it three times inflates
+    the record while overweighting exactly the games whose lines moved, which is a biased slice
+    rather than a random one. The side is left out too: the same player's same stat is one
+    position whichever way the model leans on it.
+    """
+    return "|".join([sport, str(game_id), pid(b["player_id"]), b["stat"]])
 
 
 def record(ledger, sport, games, now, per_game=3):
-    """Add the top bets for games that have not started yet. One entry per bet, never rewritten."""
+    """Add the top bets for games that have not started yet.
+
+    One entry per position, never rewritten. The first line at which the model claimed the edge is
+    the one kept: it is the claim made with the most lead time, it cannot be quietly revised as
+    news lands, and it stops the record being flattered by a line drifting toward the truth.
+    """
     have = {r["id"] for r in ledger}
     added = 0
     for g in games:
@@ -161,12 +175,17 @@ def migrate(ledger):
         if len(parts) == 6:
             parts[2] = pid(parts[2])
             r["id"] = "|".join(parts)
-    seen, out = set(), []
+    # rewrite ids onto the position-based scheme, then keep the earliest entry for each position.
+    # Earliest, not best: it was chosen before the result was known, so the collapse cannot pick
+    # the flattering one.
     for r in ledger:
-        if r["id"] in seen:
-            continue
-        seen.add(r["id"]); out.append(r)
-    return out
+        parts = str(r.get("id", "")).split("|")
+        if len(parts) > 4:
+            r["id"] = "|".join(parts[:4])
+    best = {}
+    for r in sorted(ledger, key=lambda x: (x.get("logged") or "", x.get("line") or 0)):
+        best.setdefault(r["id"], r)
+    return [r for r in ledger if best.get(r["id"]) is r]
 
 
 def update(path, sport_games, frames, now, keep_days=120):
