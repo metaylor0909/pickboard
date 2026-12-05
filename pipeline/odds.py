@@ -131,11 +131,29 @@ def refresh(sport, key, prev, budget, now, has_game_soon, n_sports_active, want_
             got = propline_props(sport, propline_key, now)
             got = compact_props(got, events) if got else got
             if got:
-                doc["props"] = got
-                doc["props_fetched_at"] = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+                # Merge, never replace. NBA props are posted close to tip, so an afternoon run
+                # catches the evening slate and a late-evening one finds only the games still to
+                # start -- and a wholesale replace threw away everything the earlier run had.
+                # Events that have already started are dropped: a line nobody can still bet is
+                # noise, and dropping them keeps the stored set bounded.
+                stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+                for ev in got.values():
+                    ev["captured_at"] = stamp
+                merged = {}
+                for k, v in (doc.get("props") or {}).items():
+                    try:
+                        if pd.Timestamp(v.get("commence_time")) > now:
+                            merged[k] = v
+                    except Exception:
+                        continue
+                merged.update(got)
+                doc["props"] = merged
+                doc["props_fetched_at"] = stamp
                 doc["props_source"] = "propline"
-                doc["props_games"] = len(got)
-                doc["props_feed"] = getattr(propline_props, "last", None)
+                doc["props_games"] = len(merged)
+                feed = dict(getattr(propline_props, "last", None) or {})
+                feed["held"] = len(merged)
+                doc["props_feed"] = feed
                 want_props = False          # no need to spend Odds API credits as well
         except Exception as e:
             print(f"propline unavailable for {sport}, falling back to the odds api: {e}")
