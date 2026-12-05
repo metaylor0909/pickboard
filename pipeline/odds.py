@@ -53,6 +53,30 @@ def propline_props(sport, key, now, horizon_h=120):
         data = json.loads(r.read().decode())
     if not isinstance(data, list):
         raise ValueError("propline returned %s, expected a list" % type(data).__name__)
+    # How many games the feed has at all, against how many carry props. NBA came back with five
+    # events where NFL had thirteen, and these two numbers say whether that is the feed's coverage
+    # or a market name of ours that it does not recognise.
+    upcoming = None
+    try:
+        probe = dict(markets="h2h", oddsFormat="american", dateFormat="iso", apiKey=key)
+        purl = f"{PROPLINE}/sports/{SPORT_KEYS[sport][0]}/odds?{urllib.parse.urlencode(probe)}"
+        preq = urllib.request.Request(purl, headers={"Accept": "application/json", "User-Agent": "pickboard/1.0"})
+        with urllib.request.urlopen(preq, timeout=60) as pr:
+            pdata = json.loads(pr.read().decode())
+        if isinstance(pdata, list):
+            upcoming = len(pdata)
+    except Exception as e:
+        print(f"propline {sport}: event probe failed: {e}")
+
+    per_market = {m: 0 for m in PROP_MARKETS[sport]}
+    for ev in data:
+        if not isinstance(ev, dict):
+            continue
+        here = {mk.get("key") for bk in (ev.get("bookmakers") or []) for mk in (bk.get("markets") or [])}
+        for m in per_market:
+            if m in here:
+                per_market[m] += 1
+
     out, props_seen, dropped_early, dropped_late = {}, 0, 0, 0
     for ev in data:
         if not isinstance(ev, dict) or not ev.get("id") or not ev.get("commence_time"):
@@ -75,7 +99,8 @@ def propline_props(sport, key, now, horizon_h=120):
     print(f"propline {sport}: {len(out)} games, {props_seen} prop markets, daily remaining {left}")
     # so a thin slate can be told apart from a thin feed without reading build logs
     propline_props.last = dict(returned=len(data), kept=len(out), started_or_imminent=dropped_early,
-                               beyond_horizon=dropped_late, horizon_h=horizon_h, daily_remaining=left)
+                               beyond_horizon=dropped_late, horizon_h=horizon_h, daily_remaining=left,
+                               upcoming_events=upcoming, events_per_market=per_market)
     return out
 
 
