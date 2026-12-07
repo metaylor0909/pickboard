@@ -578,12 +578,29 @@
           h('td', { class: 'num ' + cls }, fmtEV(d.factor - 1)), h('td', { class: 'num' }, d.rank ? ordinal(n - d.rank + 1) + ' most' : '—'));
       }))));
   }
+  function weatherLine(G) {
+    /* Conditions at the venue, shown as information. They are deliberately not in the projections
+       -- see the note on the About page for what the testing found. */
+    var w = G.s && G.s.weather;
+    if (!w) return null;
+    if (w.roofed) return h('p', { class: 'wx' }, h('span', { class: 'wx-ico' }, '\u2302'), 'Indoors \u00b7 weather is not a factor');
+    var bits = [];
+    if (w.wind != null) bits.push(Math.round(w.wind) + ' mph wind');
+    if (w.rain != null) bits.push(w.rain >= 0.01 ? w.rain.toFixed(2) + '\u2033 rain an hour' : 'dry');
+    if (!bits.length) return null;
+    var rough = (w.wind != null && w.wind >= 15) || (w.rain != null && w.rain >= 0.05);
+    return h('p', { class: 'wx' + (rough ? ' rough' : '') },
+      h('span', { class: 'wx-ico' }, rough ? '\u26A0' : '\u2601'),
+      bits.join(' \u00b7 '),
+      h('span', { class: 'wx-note' }, rough ? ' \u2014 not in the numbers' : ''));
+  }
   function renderGame(G) {
     var doc = st.docs[st.sport], out = [];
     out.push(h('button', { class: 'ghost back', type: 'button', onclick: function () { st.gameId = null; $('q').value = ''; render(); } }, '← ' + SPORTS[st.sport] + ', ' + fmtDay(G.day)));
     out.push(h('div', { class: 'matchup-head' },
       h('h2', null, short(G.away) + (st.sport === 'tennis' ? ' vs ' : ' at ') + short(G.home)),
-      h('p', { class: 'pick-sub' }, fmtTime(G.time) + (G.s && G.s.week ? ' · Week ' + G.s.week : '') + (st.sport === 'tennis' && G.league ? ' · ' + G.league : ''))));
+      h('p', { class: 'pick-sub' }, fmtTime(G.time) + (G.s && G.s.week ? ' · Week ' + G.s.week : '') + (st.sport === 'tennis' && G.league ? ' · ' + G.league : '')),
+      weatherLine(G)));
     if (st.error) out.push(h('div', { class: 'notice bad' }, st.error));
     var sb = scoreBox(G);
     if (sb) out.push(sb);

@@ -2,7 +2,7 @@
 import json, os, sys, traceback
 import pandas as pd
 sys.path.insert(0, os.path.dirname(__file__))
-import ledger, nfl, nba, odds
+import ledger, nfl, nba, odds, weather
 from common import write_json, clean, repick, market_offset as common_market_offset
 
 OUT = os.environ.get("PB_OUT", os.path.join(os.path.dirname(__file__), "..", "data"))
@@ -77,6 +77,16 @@ def main():
             frames[sport], docs[sport], seen = fn(season, prop_lines=lines.get(sport),
                                                   calib=with_outcome(calib.get(sport)))
             # learn how far this model sits from the books, then redo the picks without that gap
+            if sport == "nfl":
+                # conditions at the venue, for the page. Not in the projections: see below.
+                try:
+                    wx = weather.slate(nfl.games(), [g["id"] for g in docs[sport]["games"]])
+                    for g in docs[sport]["games"]:
+                        if wx.get(g["id"]):
+                            g["weather"] = wx[g["id"]]
+                    print(f"weather: {sum(1 for v in wx.values() if not v.get('roofed'))} outdoor games")
+                except Exception:
+                    traceback.print_exc()
             new_calib = common_market_offset(seen, calib.get(sport))
             if new_calib:
                 calib[sport] = new_calib

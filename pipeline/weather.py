@@ -125,3 +125,45 @@ def venue(stadium_id, roof):
     if str(roof).lower() in ROOFED:
         return None
     return STADIUMS.get(str(stadium_id).strip())
+
+
+def slate(games, ids):
+    """{game_id: conditions} for the games named, forecast at kickoff.
+
+    One request per venue rather than per game, so a full NFL week costs about fifteen calls. A
+    roofed game is marked as such instead of being left blank, so the page can say "indoors"
+    rather than going quiet and leaving it ambiguous whether anything was checked.
+    """
+    import pandas as pd
+
+    want = set(str(i) for i in ids)
+    g = games[games.game_id.astype(str).isin(want)].copy()
+    if not len(g):
+        return {}
+    g["kick"] = pd.to_datetime(g.gameday.astype(str) + " " + g.gametime.fillna("13:00").astype(str),
+                               errors="coerce")
+    g = g[g.kick.notna()]
+
+    out, groups = {}, {}
+    for r in g.itertuples():
+        spot = venue(r.stadium_id, r.roof)
+        if spot is None:
+            out[str(r.game_id)] = {"roofed": True}
+            continue
+        groups.setdefault(spot, []).append(r)
+
+    for (lat, lon), rows in groups.items():
+        start = (min(r.kick for r in rows) - pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+        end = (max(r.kick for r in rows) + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+        try:
+            hours = forecast_hours(lat, lon, start, end)
+        except Exception as e:
+            print(f"weather forecast failed for {lat},{lon}: {e}")
+            continue
+        for r in rows:
+            kick = pd.Timestamp(r.kick).tz_localize("America/New_York", nonexistent="shift_forward",
+                                                    ambiguous=True).tz_convert("UTC")
+            got = at_kickoff(hours, kick)
+            if got:
+                out[str(r.game_id)] = got
+    return out
