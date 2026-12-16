@@ -27,6 +27,9 @@ OUT_STATUS = ("Out", "Doubtful")
 FLOORS_BET = {"pass_yds": 150, "rush_yds": 30, "rec_yds": 25, "receptions": 3}
 MIN_OPP_GAMES = 6
 SD_MARGIN, SD_TOTAL = 13.3, 13.6
+# spreads past two touchdowns are rare, and left unclipped a handful of them would set the
+# game-script coefficient for everyone else
+SCRIPT_CLIP = 14.0
 
 
 def load(seasons):
@@ -57,6 +60,41 @@ def add_baselines(df):
         num = ew_sum_prior(g[s["val"]], HL_EFF); den = ew_sum_prior(g[s["vol"]], HL_EFF)
         eff = (num.fillna(0) + pe * s["k"]) / (den.fillna(0) + s["k"])
         df[f"{name}_vol"] = vol; df[f"{name}_eff"] = eff; df[f"{name}_base"] = vol * eff
+    return df
+
+
+def script_of(fav_by, position, name):
+    """The game-script term: how far this player's team is favoured, in tens of points.
+
+    A favourite protects a lead by running, and a trailing team throws to catch up, so the spread
+    belongs in the projection. How much of it survives differs by stat, and the coefficient is
+    fitted per stat rather than assumed: on pass and target volume the effect is large but it is
+    cancelled in YARDS, because a team that throws less also throws more efficiently (7.6 yards an
+    attempt for big favourites against 6.5 for big underdogs). On the ground both halves push the
+    same way -- favourites carry more often AND gain more per carry -- so rushing is where the
+    spread actually moves a projection.
+
+    Quarterback rushing is zeroed: that yardage comes from scrambles on dropbacks, so the running
+    back effect does not transfer, and the direct evidence on quarterbacks is thin and changes sign
+    between seasons. Carrying the running back coefficient over to them made the held-out season
+    worse, so no quarterback rushing claim is made either way."""
+    s = np.clip(np.asarray(fav_by, float), -SCRIPT_CLIP, SCRIPT_CLIP) / 10.0
+    if name == "rush_yds":
+        s = np.where(np.asarray(position) == "QB", 0.0, s)
+    return s
+
+
+def add_script(df):
+    """Attach the points each team was favoured by, from the closing spread on the schedule file.
+    A pre-game number, so it carries nothing about how the game turned out."""
+    g = games()
+    sp = {}
+    for r in g.itertuples():
+        if pd.isna(r.spread_line):
+            continue
+        sp[(int(r.season), int(r.week), r.home_team)] = float(r.spread_line)
+        sp[(int(r.season), int(r.week), r.away_team)] = -float(r.spread_line)
+    df["fav_by"] = [sp.get((s, w, t), 0.0) for s, w, t in zip(df.season, df.week, df.team)]
     return df
 
 
@@ -209,6 +247,7 @@ def terms_of(d, name):
     mid = OWN_SHARE_MID[POOL[name]]
     return {"w": (d[f"{name}_def"] - 1).values,
             "b": d[f"{name}_absent"].values,
+            "script": script_of(d["fav_by"].values, d["position"].values, name),
             # Two terms were fitted here and left out on purpose. A role-size interaction ran into its
             # limits on every stat, and short-week/extra-rest terms came out +0.090 on passing but
             # -0.048 on rushing while held-out accuracy moved by hundredths of a yard. A coefficient
@@ -229,7 +268,7 @@ def fit(df, train_seasons, test_seasons):
         e = eligible(df, name)
         tr, te = e[e.season.isin(train_seasons)], e[e.season.isin(test_seasons)]
         W = fit_terms(tr[f"{name}_base"].values, tr[s["val"]].values, terms_of(tr, name),
-                      clamp=dict(w=(0.0, 1.5), b=(-1.0, 2.0)))
+                      clamp=dict(w=(0.0, 1.5), b=(-1.0, 2.0), script=(-0.5, 0.5)))
         weights[name] = W
         a, w, b = W["a"], W["w"], W["b"]
         proj_tr = pd.Series(apply_terms(tr[f"{name}_base"].values, W, terms_of(tr, name)), index=tr.index)
@@ -237,6 +276,12 @@ def fit(df, train_seasons, test_seasons):
         proj = pd.Series(apply_terms(te[f"{name}_base"].values, W, terms_of(te, name)), index=te.index)
         proj_noabs = pd.Series(apply_terms(te[f"{name}_base"].values, {"a": W["a"], "w": W["w"]},
                                            {"w": (te[f"{name}_def"] - 1).values}), index=te.index)
+        # a real ablation: refit the other terms with game script removed, so the comparison says
+        # whether the term earns its place rather than what happens if its coefficient is deleted
+        drop = lambda d: {k: v for k, v in terms_of(d, name).items() if k != "script"}
+        W_ns = fit_terms(tr[f"{name}_base"].values, tr[s["val"]].values, drop(tr),
+                         clamp=dict(w=(0.0, 1.5), b=(-1.0, 2.0)))
+        proj_noscript = pd.Series(apply_terms(te[f"{name}_base"].values, W_ns, drop(te)), index=te.index)
         season_avg = te.groupby(["player_id", "season"])[s["val"]].transform(lambda x: x.shift().expanding().mean())
         ok = season_avg.notna()
         rel = te[s["val"]] / te[f"{name}_base"]
@@ -245,7 +290,15 @@ def fit(df, train_seasons, test_seasons):
         cal = calibration(curves[name], proj.values, te[s["val"]].values)
         mc = matchup_check(curves[name], (te[f"{name}_base"] * a).values, proj.values, te[f"{name}_def"].values, te[s["val"]].values)
         thin = te[f"{name}_absent"] >= 0.12
+        fav = te.fav_by.clip(-SCRIPT_CLIP, SCRIPT_CLIP)
+        big_fav, big_dog = fav >= fav.quantile(0.75), fav <= fav.quantile(0.25)
+        rel_all = te[s["val"]] / te[f"{name}_base"]
         report[name] = dict(label=s["label"], n=int(len(te)), weight=w, scale=a, absence=b, terms=W,
+                            script=W.get("script", 0.0),
+                            mae_no_script=float((te[s["val"]] - proj_noscript).abs().mean()),
+                            game_script=dict(n_fav=int(big_fav.sum()), n_dog=int(big_dog.sum()),
+                                             favoured_vs_base=float(rel_all[big_fav].mean()) if big_fav.sum() else None,
+                                             underdog_vs_base=float(rel_all[big_dog].mean()) if big_dog.sum() else None),
                             mae_no_absence=float((te[s["val"]] - proj_noabs).abs().mean()),
                             short_rotation=dict(n=int(thin.sum()),
                                                 actual_vs_base=float((te[s["val"]][thin] / te[f"{name}_base"][thin]).mean()) if thin.sum() else None,
@@ -400,6 +453,16 @@ def build_slate(df, g, weights, curves, season, horizon_days=9, now=None, qb_cos
                 model["p_home_cover"] = norm_cdf((m - row.spread_line) / SD_MARGIN)
             if not pd.isna(row.total_line):
                 model["p_over"] = norm_cdf((tot - row.total_line) / SD_TOTAL)
+        # how far each side is favoured, for the game-script term. The posted spread when there is
+        # one -- it is the sharpest read on how the game is expected to go -- and this model's own
+        # margin when the schedule file has not published a line yet.
+        if not pd.isna(row.spread_line):
+            margin, margin_src = float(row.spread_line), "closing spread"
+        elif model:
+            margin, margin_src = float(model["margin"]), "model margin"
+        else:
+            margin, margin_src = 0.0, None
+        fav_by = {row.home_team: margin, row.away_team: -margin}
         players = []
         for team, opp in ((row.away_team, row.home_team), (row.home_team, row.away_team)):
             shares = sidelined[team]["shares"]
@@ -421,11 +484,14 @@ def build_slate(df, g, weights, curves, season, horizon_days=9, now=None, qb_cos
                     mine = str(inj.get(p.player_id, "")) in OUT_STATUS
                     in_pool = name == "pass_yds" or p.position in POOL_POS[POOL[name]]
                     share = 0.0 if (mine or not in_pool) else shares.get(POOL[name], 0.0)
-                    terms = {"w": f - 1, "b": share}
+                    sc = float(script_of(fav_by.get(team, 0.0), p.position, name))
+                    terms = {"w": f - 1, "b": share, "script": sc}
                     proj = base * (W["a"] + sum(W.get(k, 0.0) * v for k, v in terms.items()))
                     hist = cur[cur.player_id == p.player_id].sort_values("t")[s["val"]].tolist()
                     stats[name] = dict(proj=proj, base=base, opp_factor=f, absent_share=share, absent_lift=W.get("b", 0.0) * share,
                                        rest_days=r_days,
+                                       fav_by=round(fav_by.get(team, 0.0), 1), script_source=margin_src,
+                                       script_lift=W.get("script", 0.0) * sc,
                                        opp_rank=ranks.get((opp, p.position, name)), opp_games=n,
                                        last5=hist[-5:], avg=float(np.mean(hist)), median=float(np.median(hist)))
                 if stats:
@@ -451,6 +517,7 @@ def build_slate(df, g, weights, curves, season, horizon_days=9, now=None, qb_cos
 def run(season, verbose=True, prop_lines=None, calib=None):
     seasons = [season - 3, season - 2, season - 1, season]
     df = add_absence(add_baselines(load(seasons)), seasons)
+    df = add_script(df)
     df = add_matchup(df, seasons)
     g = games()
     weights, curves, report = fit(df, [season - 2], [season - 1])
@@ -473,7 +540,9 @@ if __name__ == "__main__":
     bt = out["backtest"]
     for k, v in bt["props"].items():
         sr = v['short_rotation']
-        print(f"{k:11s} n={v['n']:5d} a={v['scale']} w={v['weight']} b={v['absence']}  MAE model {v['mae_model']:.3f} | no absence {v['mae_no_absence']:.3f} | season avg {v['mae_season_avg']:.3f}")
+        print(f"{k:11s} n={v['n']:5d} a={v['scale']} w={v['weight']} b={v['absence']} script={v['script']}  MAE model {v['mae_model']:.3f} | no absence {v['mae_no_absence']:.3f} | no script {v['mae_no_script']:.3f} | season avg {v['mae_season_avg']:.3f}")
+        gs = v['game_script']
+        print(f"            game script: favoured (n={gs['n_fav']}) actual/base {gs['favoured_vs_base']} vs underdog (n={gs['n_dog']}) {gs['underdog_vs_base']}")
         print(f"            depleted (n={sr['n']}): actual/base {sr['actual_vs_base']} vs full {sr['full_vs_base']:.3f}")
         print("            calib:", " ".join(f"{c['predicted']:.2f}->{c['actual']:.2f}({c['n']})" for c in v["calibration"]))
     print("games:", json.dumps(bt["games"]))

@@ -181,6 +181,24 @@
     var what = st.sport === 'nba' ? 'minutes and usage' : 'share of the work';
     return 'With ' + names + ' out, his ' + what + ' should rise, worth about ' + Math.round(lift * 100) + '% here.';
   }
+  function whyScript(r) {
+    /* game script: how the expected shape of the game moves the work available. The weight is
+       fitted per stat, so this only has something to say where the spread moved past results. */
+    var lift = r.x.script_lift || 0;
+    var fav = st.sport === 'nba' ? r.x.exp_margin : r.x.fav_by;
+    if (!fav || Math.abs(lift) < 0.02) return null;
+    var by = Math.abs(Math.round(fav * 10) / 10);
+    var worth = 'worth about ' + (lift > 0 ? '+' : '\u2212') + Math.round(Math.abs(lift) * 100) + '% here.';
+    if (st.sport === 'nba')
+      return r.pl.team + (fav > 0 ? ' are favoured by about ' : ' are expected to lose by about ') + by +
+        (lift < 0 && Math.abs(fav) >= 12
+          ? ', and a game decided that early tends to cost the rotation minutes late, '
+          : ', ') + worth;
+    var standing = r.pl.team + (fav > 0 ? ' are favoured by ' + by : ' are ' + by + '-point underdogs');
+    if (r.k === 'rush_yds')
+      return standing + ', and a team ' + (fav > 0 ? 'protecting a lead leans on the run' : 'playing from behind runs less') + ', ' + worth;
+    return standing + ', which shifts how often the ball goes his way, ' + worth;
+  }
   function whyContext(r) {
     /* the smaller adjustments: how fast the opponent plays, and how much rest the team has had */
     var out = [];
@@ -200,7 +218,7 @@
     return out.length ? out.join(' ') : null;
   }
   function why(r) {
-    return [whyMatchup(r), whyAbsence(r), whyContext(r)].filter(Boolean).join(' ');
+    return [whyMatchup(r), whyAbsence(r), whyScript(r), whyContext(r)].filter(Boolean).join(' ');
   }
   function statBets(G) {
     /* the bets the pipeline wrote down and is tracking, always at a line the books actually post */
@@ -719,6 +737,20 @@
       var q = nfl.games.qb_out_check;
       append(box, h('p', { class: 'fine' }, 'Quarterback out: across ' + q.n + ' team games, teams scored ' + q.qb_out_resid.toFixed(1) +
         ' points against the rating’s expectation, against ' + (q.qb_in_resid >= 0 ? '+' : '') + q.qb_in_resid.toFixed(1) + ' with their starter. The projected score now carries that.'));
+    }
+    if (nfl && nfl.props && nfl.props.rush_yds && nfl.props.rush_yds.game_script && nfl.props.rush_yds.game_script.favoured_vs_base != null) {
+      var gs = nfl.props.rush_yds.game_script, ps = (nfl.props.pass_yds || {}).game_script;
+      append(box, h('p', { class: 'fine' }, 'Game script, NFL: among the biggest favourites (' + gs.n_fav +
+        ' games) backs ran ' + fmtEV(gs.favoured_vs_base - 1) + ' against their usual number, against ' +
+        fmtEV(gs.underdog_vs_base - 1) + ' as big underdogs, so the spread sits in the rushing projection.' +
+        (ps && ps.favoured_vs_base != null ? ' Passing is left almost untouched on purpose: favourites drop back less often but gain more per throw (7.6 yards an attempt against 6.5 for big underdogs), and the two cancel in yards, so the fitted weight there came out near zero.' : '')));
+    }
+    if (nba && nba.props && nba.props.points && nba.props.points.game_script && nba.props.points.game_script.decided_minutes_vs_base != null) {
+      var ng = nba.props.points.game_script;
+      append(box, h('p', { class: 'fine' }, 'Game script, NBA: on nights a game was expected to be decided by 12 or more (' +
+        ng.n_decided.toLocaleString() + ' player games) rotation players ran ' + fmtEV(ng.decided_minutes_vs_base - 1) +
+        ' against their minutes baseline, against ' + fmtEV(ng.close_minutes_vs_base - 1) + ' in close games. Points and pts+reb+ast carry that; ' +
+        'on rebounds, assists and threes the effect changed sign between seasons, so it is left out there.'));
     }
     if (nba && nba.props && nba.props.points && nba.props.points.short_rotation) {
       var sr = nba.props.points.short_rotation;

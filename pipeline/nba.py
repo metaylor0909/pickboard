@@ -19,6 +19,9 @@ HL_MIN, HL_RATE, K_MIN, DEF_N0, MIN_FLOOR = 4.0, 12.0, 80.0, 8.0, 18.0
 FLOORS_BET = {"points": 10, "rebounds": 4, "assists": 3, "threes": 1.5, "pra": 16}
 MIN_OPP_GAMES = 10
 SD_MARGIN, SD_TOTAL = 12.5, 18.0
+# game script: margins past 20 are rare enough that a few would set the term for everyone else,
+# and a game is only decided -- starters pulled, bench minutes up -- some way past a close one
+SCRIPT_CLIP, BLOWOUT_AT = 20.0, 6.0
 
 
 def pos_group(p):
@@ -102,6 +105,70 @@ def defense_factors(d):
 
 
 OWN_SHARE_MID = 0.15          # a rotation player's typical share of his team's scoring
+
+
+def expected_margins(season, step_days=7):
+    """How far each team was expected to win or lose by, before the game: {(game_id, team): margin}.
+
+    Fitted the same way the slate is -- ridge ratings on games played BEFORE the date in question,
+    with last season carried at a lower weight -- so the number is a genuine pre-game estimate and
+    carries nothing about the result. Keyed on game_id rather than date and team: the schedule
+    stores a UTC tip time, so an evening game falls on the next calendar day there while the box
+    score files date it locally."""
+    cur, prev = schedule(season), schedule(season - 1)
+    done = cur[cur.status_type_completed].copy()
+    if done.empty:
+        return {}
+    done["d"] = pd.to_datetime(done.date).dt.date
+    pv = prev[prev.status_type_completed]
+    out, r, last = {}, None, None
+    for d in sorted(done.d.unique()):
+        if last is None or (d - last).days >= step_days:
+            past = done[done.d < d]
+            tr = pd.concat([pv.assign(w=0.3), past.assign(w=1.0)]) if len(pv) else past.assign(w=1.0)
+            if len(tr):
+                r = ridge_ratings(tr.home_display_name, tr.away_display_name, tr.home_score, tr.away_score, tr.w, lam=6.0)
+                last = d
+        if r is None:
+            continue
+        for row in done[done.d == d].itertuples():
+            pred = predict_game(r, row.home_display_name, row.away_display_name)
+            if pred:
+                out[(int(row.game_id), row.home_abbreviation)] = pred[0] - pred[1]
+                out[(int(row.game_id), row.away_abbreviation)] = pred[1] - pred[0]
+    return out
+
+
+def add_script(df, seasons):
+    """Attach each team's pre-game expected margin, positive when favoured."""
+    look = {}
+    for season in seasons:
+        try:
+            look.update(expected_margins(int(season)))
+        except Exception as e:
+            print(f"expected margins unavailable for {season}:", e)
+    df["exp_margin"] = [look.get((int(g), t), 0.0) for g, t in zip(df.game_id, df.team)]
+    return df
+
+
+def script_terms(exp_margin, name):
+    """The two halves of game script, as a projection multiplier.
+
+    `script` is how far the team is favoured. It comes out positive on every stat and on every
+    held-out season: a side expected to win produces a little more than its own form suggests, on
+    top of what the defence-versus-position factor already says about the opponent.
+
+    `blow` is how far past a close game the margin sits, which is where minutes actually go
+    missing -- rotation players run about 3% under their minutes baseline once a game is expected
+    to be decided by twelve or more, and roughly on it below that. It is applied only to the stats
+    it held up on. On held-out seasons it improved points and points+rebounds+assists on every
+    split tried, while on rebounds, assists and threes the coefficient changed sign between
+    seasons, which is noise rather than a blowout effect."""
+    m = float(np.clip(exp_margin if exp_margin == exp_margin else 0.0, -SCRIPT_CLIP, SCRIPT_CLIP))
+    t = {"script": m / 10.0}
+    if name in BLOWOUT_STATS:
+        t["blow"] = max(abs(m) - BLOWOUT_AT, 0.0) / 10.0
+    return t
 
 
 def add_context(df):
@@ -192,17 +259,27 @@ def eligible(df, name):
 # than role size. On held-out seasons the term improved points, assists and PRA and made rebounds and
 # threes worse, so it is applied to the first three only.
 ROLE_STATS = ("points", "assists", "pra")
+# the stats a decided game was shown to move; see script_terms
+BLOWOUT_STATS = ("points", "pra")
 
 
 def terms_of(d, name):
     """The adjustments a projection carries, beyond the player's own baseline."""
+    m = d["exp_margin"].fillna(0.0).clip(-SCRIPT_CLIP, SCRIPT_CLIP)
     t = {"w": (d[f"{name}_def"] - 1).values,
          "b": d["absent_share"].values,
          "b2b": d["b2b"].values,
-         "pace": (d["opp_pace"] - 1).values}
+         "pace": (d["opp_pace"] - 1).values,
+         "script": (m / 10.0).values}
+    if name in BLOWOUT_STATS:
+        t["blow"] = ((m.abs() - BLOWOUT_AT).clip(lower=0) / 10.0).values
     if name in ROLE_STATS:
         t["c"] = (d["absent_share"] * (d[f"{name}_own"] - OWN_SHARE_MID)).values
     return t
+
+
+CLAMPS = dict(w=(0.0, 1.5), b=(0.0, 2.0), c=(-6.0, 6.0), b2b=(-0.3, 0.1), pace=(-2.0, 4.0),
+              script=(-0.6, 0.6), blow=(-0.6, 0.6))
 
 
 def fit(df, train, test):
@@ -211,7 +288,7 @@ def fit(df, train, test):
         e = eligible(df, name)
         tr, te = e[e.season.isin(train)], e[e.season.isin(test)]
         W = fit_terms(tr[f"{name}_base"].values, tr[s["col"]].values, terms_of(tr, name),
-                      clamp=dict(w=(0.0, 1.5), b=(0.0, 2.0), c=(-6.0, 6.0), b2b=(-0.3, 0.1), pace=(-2.0, 4.0)))
+                      clamp=CLAMPS)
         weights[name] = W
         a, w, b = W["a"], W["w"], W["b"]
         ptr = pd.Series(apply_terms(tr[f"{name}_base"].values, W, terms_of(tr, name)), index=tr.index)
@@ -222,6 +299,11 @@ def fit(df, train, test):
         base_only = {k: v for k, v in W.items() if k in ("a", "w")}
         proj_noabs = pd.Series(apply_terms(te[f"{name}_base"].values, base_only,
                                            {"w": (te[f"{name}_def"] - 1).values}), index=te.index)
+        # a real ablation: refit the other terms with game script removed, so the comparison says
+        # whether the term earns its place rather than what happens if its coefficient is deleted
+        drop = lambda d: {k: v for k, v in terms_of(d, name).items() if k not in ("script", "blow")}
+        W_ns = fit_terms(tr[f"{name}_base"].values, tr[s["col"]].values, drop(tr), clamp=CLAMPS)
+        proj_noscript = pd.Series(apply_terms(te[f"{name}_base"].values, W_ns, drop(te)), index=te.index)
         savg = te.groupby(["player_id", "season"])[s["col"]].transform(lambda x: x.shift().expanding().mean())
         ok = savg.notna()
         rel = te[s["col"]] / te[f"{name}_base"]
@@ -230,7 +312,17 @@ def fit(df, train, test):
         cal = calibration(curves[name], proj.values, te[s["col"]].values)
         mc = matchup_check(curves[name], (te[f"{name}_base"] * a).values, proj.values, te[f"{name}_def"].values, te[s["col"]].values)
         short_team = te["absent_share"] >= 0.12
+        mg = te["exp_margin"].fillna(0.0)
+        rel_all = te[s["col"]] / te[f"{name}_base"]
+        decided, close = mg.abs() >= 12, mg.abs() < 4
         report[name] = dict(label=s["label"], n=int(len(te)), weight=w, scale=a, absence=b, terms=W,
+                            script=W.get("script", 0.0), blowout=W.get("blow", 0.0),
+                            mae_no_script=float((te[s["col"]] - proj_noscript).abs().mean()),
+                            game_script=dict(n_decided=int(decided.sum()), n_close=int(close.sum()),
+                                             decided_vs_base=float(rel_all[decided].mean()) if decided.sum() else None,
+                                             close_vs_base=float(rel_all[close].mean()) if close.sum() else None,
+                                             decided_minutes_vs_base=float((te.minutes[decided] / te.min_proj[decided]).mean()) if decided.sum() else None,
+                                             close_minutes_vs_base=float((te.minutes[close] / te.min_proj[close]).mean()) if close.sum() else None),
                             mae_no_absence=float((te[s["col"]] - proj_noabs).abs().mean()),
                             short_rotation=dict(n=int(short_team.sum()),
                                                 actual_vs_base=float((te[s["col"]][short_team] / te[f"{name}_base"][short_team]).mean()),
@@ -337,6 +429,11 @@ def build_slate(df, sched, sched_prev, weights, curves, season, horizon_days=4, 
         home, away = row.home_display_name, row.away_display_name
         pg = predict_game(ratings, home, away)
         model = None
+        # how far each side is expected to win or lose by, for the game-script term. This model's
+        # own margin, which is the same kind of number the term was fitted on -- the books' spread
+        # is sharper but sits on a different scale, so mixing the two would misread the coefficient.
+        gmargin = (pg[0] - pg[1]) if pg else 0.0
+        exp_margin = {row.home_abbreviation: gmargin, row.away_abbreviation: -gmargin}
         players = []
         for team, opp in ((row.away_abbreviation, row.home_abbreviation), (row.home_abbreviation, row.away_abbreviation)):
             td = team_dates.get(team, [])
@@ -370,12 +467,15 @@ def build_slate(df, sched, sched_prev, weights, curves, season, horizon_days=4, 
                     mine = OUT_RE.search((inj.get(norm_name(p.athlete_display_name)) or {}).get("status", "") or "")
                     share = 0.0 if mine else absent_share      # a player who is out gets no lift from others being out
                     own = own_share.get((team, name), {}).get(p.player_id, OWN_SHARE_MID)
-                    terms = {"w": f - 1, "b": share, "c": share * (own - OWN_SHARE_MID),
-                             "b2b": b2b, "pace": team_pace.get(opp, 1.0) - 1.0}
+                    sc = script_terms(exp_margin.get(team, 0.0), name)
+                    terms = dict({"w": f - 1, "b": share, "c": share * (own - OWN_SHARE_MID),
+                                  "b2b": b2b, "pace": team_pace.get(opp, 1.0) - 1.0}, **sc)
                     proj = base * (W["a"] + sum(W.get(k, 0.0) * v for k, v in terms.items()))
                     stats[name] = dict(proj=proj,
                                        base=base, opp_factor=f, absent_share=share, absent_lift=W.get("b", 0.0) * share,
                                        pace=team_pace.get(opp, 1.0), b2b=bool(b2b),
+                                       exp_margin=round(exp_margin.get(team, 0.0), 1),
+                                       script_lift=sum(W.get(k, 0.0) * v for k, v in sc.items()),
                                        opp_rank=ranks.get((opp, p.pos, name)), opp_games=n, last5=hist[-5:], avg=float(np.mean(hist)), median=float(np.median(hist)))
                 if stats:
                     hurt = inj.get(norm_name(p.athlete_display_name))
@@ -407,6 +507,7 @@ def build_slate(df, sched, sched_prev, weights, curves, season, horizon_days=4, 
 def run(season, prop_lines=None, calib=None):
     seasons = [season - 3, season - 2, season - 1, season]
     df = add_baselines(load(seasons))
+    df = add_script(df, seasons)
     df["absent_share"], df["absent_points"], _own = add_absence(df)
     for _k, _v in _own.items():
         df[f"{_k}_own"] = _v
