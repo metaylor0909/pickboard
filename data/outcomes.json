@@ -1,1 +1,1 @@
-{"nfl":{"n":439,"needed":0,"active":true,"predicted":0.586,"actual":0.5376,"slope":0.432,"applied":0.5844,"weight":0.732},"nba":{"n":840,"needed":0,"active":true,"predicted":0.5599,"actual":0.4726,"slope":0.3,"applied":0.3,"weight":1.0}}
+{"nfl":{"n":439,"needed":0,"active":true,"predicted":0.586,"actual":0.5376,"slope":0.432,"applied":0.5844,"weight":0.732},"nba":{"n":860,"needed":0,"active":true,"predicted":0.5593,"actual":0.4733,"slope":0.3,"applied":0.3,"weight":1.0}}
